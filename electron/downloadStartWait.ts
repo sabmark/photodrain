@@ -19,6 +19,9 @@ export async function waitForDownloadStartSignal(options: DownloadStartWaitOptio
     await options.waitForReady();
 
     if (await options.waitForManualAuthentication()) {
+      if (options.hasDownloadStarted()) {
+        return "download-started";
+      }
       started = now();
       continue;
     }

@@ -6,7 +6,8 @@ import { ensureBackupFolder, findInBackupFolders, getDatedBackupFolder } from ".
 import { BrowserController } from "./browserController.js";
 import { AutomationLogger } from "./logger.js";
 import { createProfile, deleteProfile, ensureProfiles, getActiveProfile, getProfiles, getTakeoutArchiveHistory, isPendingProfile, prunePendingProfiles, settingsStore, switchProfile, updateActiveProfile } from "./store.js";
-import type { AppState, FinalDeletePayload } from "./types.js";
+import { listMissingZips } from "./takeoutExportFlow.js";
+import type { AppState, FinalDeletePayload, UserProfile } from "./types.js";
 import { inspectZipCompletion } from "./zipValidation.js";
 
 let mainWindow: BrowserWindow | null = null;
@@ -21,6 +22,14 @@ const getBackupFolder = () => {
   const activeProfile = getActiveProfile();
   return getDatedBackupFolder(activeProfile?.backupRootFolder) ?? activeProfile?.backupFolder ?? null;
 };
+const createLocalZipCheck = (profile: UserProfile) => (zipName: string) =>
+  findInBackupFolders(profile.backupRootFolder, profile.backupFolder, zipName, (filePath) => inspectZipCompletion(filePath).valid);
+const getMissingZips = () => {
+  const profile = getActiveProfile();
+  return profile?.currentTakeoutExport ? listMissingZips(profile.currentTakeoutExport, createLocalZipCheck(profile)) : [];
+};
+const isBackupComplete = () =>
+  browser.getActiveDownloadCount() === 0 && browser.getDownloadedFiles().length > 0 && getMissingZips().length === 0;
 const getGooglePartition = () => `persist:photodrain-google-${(getActiveProfile()?.id ?? "no-profile").replace(/[^a-z0-9_-]/gi, "-")}`;
 const browser = new BrowserController(logger, getBackupFolder, getGooglePartition, notifyState);
 const automation = new AutomationRunner(
@@ -35,10 +44,10 @@ const automation = new AutomationRunner(
     return {
       isProfileActive: () => getActiveProfile()?.id === profile.id,
       history: getTakeoutArchiveHistory(profile.id),
-      hasValidLocalZip: (zipName) => findInBackupFolders(profile.backupRootFolder, profile.backupFolder, zipName, (filePath) => inspectZipCompletion(filePath).valid)
+      hasValidLocalZip: createLocalZipCheck(profile)
     };
   },
-  () => browser.getDownloadedFiles().length > 0,
+  isBackupComplete,
   (filePath) => {
     lastScreenshotPath = filePath;
   },
@@ -49,6 +58,8 @@ function createState(): AppState {
   const downloadedFiles = browser.getDownloadedFiles();
   const profiles = getProfiles();
   const activeProfile = getActiveProfile();
+  // Progress updates arrive often, so ZIPs are rechecked only when no download is active.
+  const missingZips = browser.getActiveDownloadCount() > 0 ? [] : getMissingZips();
   return {
     profiles,
     activeProfileId: activeProfile?.id ?? null,
@@ -59,7 +70,8 @@ function createState(): AppState {
     currentUrl: browser.getCurrentUrl(),
     isGoogleLoggedIn: false,
     status: automation.getStatus(),
-    downloadsComplete: downloadedFiles.length > 0,
+    downloadsComplete: browser.getActiveDownloadCount() === 0 && downloadedFiles.length > 0 && missingZips.length === 0,
+    missingZips,
     downloadedFiles,
     invalidDownloadFiles: browser.getInvalidDownloadFiles(),
     totalDownloadedBytes: browser.getTotalDownloadedBytes(),

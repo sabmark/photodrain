@@ -74,6 +74,12 @@ export interface StorageUsageSummary {
 
 export type TakeoutArchiveStatus = "downloaded" | "limit-reached";
 
+export interface CurrentTakeoutExport {
+  id: string;
+  zipNames: string[];
+  partCount: number;
+}
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -86,6 +92,7 @@ export interface UserProfile {
   pendingLogin?: boolean | null;
   previousProfileId?: string | null;
   takeoutArchives?: Record<string, TakeoutArchiveStatus>;
+  currentTakeoutExport?: CurrentTakeoutExport | null;
 }
 
 export interface AppState {
@@ -99,6 +106,7 @@ export interface AppState {
   isGoogleLoggedIn: boolean;
   status: AutomationStatus;
   downloadsComplete: boolean;
+  missingZips: string[];
   downloadedFiles: DownloadedFile[];
   invalidDownloadFiles: InvalidDownloadFile[];
   totalDownloadedBytes: number;

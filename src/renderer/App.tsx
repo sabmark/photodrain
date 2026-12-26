@@ -53,6 +53,7 @@ const emptyState: AppState = {
   isGoogleLoggedIn: false,
   status: "idle",
   downloadsComplete: false,
+  missingZips: [],
   downloadedFiles: [],
   invalidDownloadFiles: [],
   totalDownloadedBytes: 0,
@@ -637,6 +638,7 @@ export function App() {
                   </div>
                 </div>
               )}
+              {state.status !== "running" && <MissingZipsNotice missingZips={state.missingZips} />}
               {state.activeDownloadCount > 0 && (
                 <div className="mt-3 space-y-3 rounded-md border border-border bg-muted px-3 py-3 text-sm">
                   <DownloadProgressPanel state={state} />
@@ -657,6 +659,7 @@ export function App() {
 
           {!profileLoginActive && activeStep === "backup-summary" && (
             <Screen title="Backup Completed Summary" description="Review downloaded ZIP files before any Google Photos cleanup action is enabled.">
+              <MissingZipsNotice missingZips={state.missingZips} />
               <DownloadSummary state={state} />
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button disabled={!state.downloadsComplete} onClick={() => setActiveStep("photos-cleanup")}>
@@ -1109,6 +1112,26 @@ function AboutCard() {
         Build version {APP_VERSION}
       </div>
     </Card>
+  );
+}
+
+function MissingZipsNotice({ missingZips }: { missingZips: string[] }) {
+  if (missingZips.length === 0) {
+    return null;
+  }
+  return (
+    <div className="my-3 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm">
+      <div className="flex items-start gap-3">
+        <AlertCircle className="mt-0.5 shrink-0 text-destructive" size={20} />
+        <div className="min-w-0">
+          <div className="font-semibold">Backup is not complete</div>
+          <div className="mt-1 text-muted-foreground">Cleanup stays locked until every ZIP of this Takeout export is downloaded. Still missing:</div>
+          <ul className="mt-2 list-disc pl-5 text-xs">
+            {missingZips.map((name) => <li key={name} className="break-all">{name}</li>)}
+          </ul>
+        </div>
+      </div>
+    </div>
   );
 }
 

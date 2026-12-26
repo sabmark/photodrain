@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import { getTakeoutArchiveId, parseTakeoutZipNames, recordTakeoutArchive, syncTakeoutExport, TAKEOUT_PAGE_TEXT_SCRIPT } from "../electron/takeoutExportFlow.ts";
+import { getTakeoutArchiveId, listMissingZips, parseTakeoutPartIndexes, parseTakeoutZipNames, recordTakeoutArchive, syncTakeoutExport, TAKEOUT_PAGE_TEXT_SCRIPT } from "../electron/takeoutExportFlow.ts";
 import type { TakeoutExportPage, TakeoutExportStatus } from "../electron/takeoutExportFlow.ts";
-import type { TakeoutArchiveStatus } from "../electron/types.ts";
+import type { CurrentTakeoutExport, TakeoutArchiveStatus } from "../electron/types.ts";
 
 const OLD = { id: "old", href: "https://takeout.google.com/manage/archive/old" };
 const NEW = { id: "new", href: "https://takeout.google.com/manage/archive/new" };
@@ -21,8 +21,12 @@ function setup(options: {
   todayFiles?: number;
   limited?: string[];
   limitedOnClick?: string[];
-  downloads?: (id: string) => { ok: boolean; zips: string[] };
+  parts?: number[];
+  current?: CurrentTakeoutExport;
+  activeDownload?: boolean;
+  downloads?: (id: string, partIndex: number | null) => { ok: boolean; zips: string[] } | "limit-reached";
 }) {
+  let current = options.current ?? null;
   const history = options.history ?? {};
   const localZips = new Set(options.localZips ?? []);
   const zips = options.zips ?? { old: ["old-001.zip"], new: ["new-001.zip"] };
@@ -30,18 +34,22 @@ function setup(options: {
   let inspected = 0;
   const page: TakeoutExportPage = {
     waitOrThrow: async () => {},
-    waitForActiveDownload: async () => null,
+    waitForActiveDownload: async () => options.activeDownload ? { ok: true, message: "active" } : null,
     inspectExports: async () => options.statuses[Math.min(inspected++, options.statuses.length - 1)],
     openArchive: async (archive) => ({
       zipNames: zips[archive.id] ?? [],
+      partIndexes: options.parts ?? (zips[archive.id] ?? []).map((_name, index) => index),
       limitReached: options.limited?.includes(archive.id) ?? false
     }),
-    downloadOpenArchive: async (archive) => {
-      events.push(`download:${archive.id}`);
+    downloadPart: async (archive, partIndex) => {
+      events.push(partIndex ? `download:${archive.id}:${partIndex}` : `download:${archive.id}`);
       if (options.limitedOnClick?.includes(archive.id)) {
         return "limit-reached";
       }
-      const outcome = options.downloads?.(archive.id) ?? { ok: true, zips: zips[archive.id] };
+      const outcome = options.downloads?.(archive.id, partIndex) ?? { ok: true, zips: (zips[archive.id] ?? []).slice(partIndex ?? 0, (partIndex ?? 0) + 1) };
+      if (outcome === "limit-reached") {
+        return outcome;
+      }
       outcome.zips.forEach((name) => localZips.add(name));
       return { ok: outcome.ok, message: "download result" };
     },
@@ -59,13 +67,15 @@ function setup(options: {
       page,
       history: {
         get: (id) => history[id] ?? null,
-        set: (id, status) => { history[id] = status; }
+        set: (id, status) => { history[id] = status; },
+        getCurrent: () => current,
+        setCurrent: (value) => { current = value; }
       },
       hasValidLocalZip: (name) => localZips.has(name),
       log: () => {}
     });
   };
-  return { run, events, history };
+  return { run, events, history, missing: () => current ? listMissingZips(current, (name) => localZips.has(name)) : [] };
 }
 
 test("requests a new export when the only available one was already downloaded", async () => {
@@ -100,10 +110,10 @@ test("does not treat a partly downloaded multi-part export as used", async () =>
     statuses: [ready(OLD)],
     zips: { old: ["old-001.zip", "old-002.zip"] },
     localZips: ["old-001.zip"],
-    downloads: () => ({ ok: true, zips: ["old-001.zip"] })
+    downloads: () => ({ ok: true, zips: [] })
   });
-  await run();
-  assert.deepEqual(events, ["download:old"]);
+  assert.equal((await run()).ok, false);
+  assert.deepEqual(events, ["download:old:1", "manual"]);
   assert.equal(history.old, undefined);
 });
 
@@ -117,8 +127,8 @@ test("does not mark a failed or cancelled download as used, so the next run reus
 
 test("does not guess that an export is used when Google lists no ZIP names", async () => {
   const { run, events, history } = setup({ statuses: [ready(OLD)], zips: { old: [] } });
-  await run();
-  assert.deepEqual(events, ["download:old"]);
+  assert.equal((await run()).ok, false);
+  assert.deepEqual(events, ["download:old", "manual"]);
   assert.equal(history.old, undefined);
 });
 
@@ -156,14 +166,80 @@ test("requests a Photos export after another product's export finishes", async (
   assert.deepEqual(events, ["create", "download:new"]);
 });
 
-test("returns the result of a download that is already active", async () => {
-  const result = await syncTakeoutExport({
-    page: { waitOrThrow: async () => {}, waitForActiveDownload: async () => ({ ok: true, message: "active" }) } as unknown as TakeoutExportPage,
-    history: { get: () => null, set: () => {} },
-    hasValidLocalZip: () => false,
-    log: () => {}
+const SPLIT = { old: ["old-001.zip", "old-002.zip", "old-003.zip"], new: ["new-001.zip"] };
+
+test("downloads every ZIP of a split export before recording it", async () => {
+  const { run, events, history, missing } = setup({ statuses: [ready(OLD)], zips: SPLIT });
+  assert.equal((await run()).ok, true);
+  assert.deepEqual(events, ["download:old", "download:old:1", "download:old:2"]);
+  assert.equal(history.old, "downloaded");
+  assert.deepEqual(missing(), []);
+});
+
+test("downloads only the missing ZIPs on a rerun, even with ZIPs in today's folder", async () => {
+  const { run, events } = setup({ statuses: [ready(OLD)], zips: SPLIT, localZips: ["old-001.zip", "old-003.zip"], todayFiles: 2 });
+  assert.equal((await run()).ok, true);
+  assert.deepEqual(events, ["download:old:1"]);
+});
+
+test("stops and names the missing ZIPs when one part is cancelled", async () => {
+  const { run, events, history, missing } = setup({
+    statuses: [ready(OLD)],
+    zips: SPLIT,
+    downloads: (_id, part) => ({ ok: true, zips: part === 0 ? ["old-001.zip"] : [] })
   });
-  assert.equal(result.message, "active");
+  const result = await run();
+  assert.equal(result.ok, false);
+  assert.match(result.message, /old-002\.zip, old-003\.zip/);
+  assert.deepEqual(events, ["download:old", "download:old:1", "manual"]);
+  assert.equal(history.old, undefined);
+  assert.deepEqual(missing(), ["old-002.zip", "old-003.zip"]);
+});
+
+test("replaces a split export whose later ZIP hits the limit instead of accepting today's first ZIP", async () => {
+  const { run, events, missing } = setup({
+    statuses: [ready(OLD), ready(OLD), ready(NEW, OLD)],
+    zips: SPLIT,
+    todayFiles: 1,
+    downloads: (id, part) => id === "old" && part === 1 ? "limit-reached" : { ok: true, zips: [SPLIT[id as "old" | "new"][part ?? 0]] }
+  });
+  assert.equal((await run()).ok, true);
+  assert.deepEqual(events, ["download:old", "download:old:1", "create", "download:new"]);
+  assert.deepEqual(missing(), []);
+});
+
+test("stays incomplete when Google offers more downloads than it names", async () => {
+  const { run, history, missing } = setup({ statuses: [ready(OLD)], parts: [0, 1] });
+  assert.equal((await run()).ok, false);
+  assert.equal(history.old, undefined);
+  assert.equal(missing().length, 1);
+});
+
+test("returns the result of a download that is already active", async () => {
+  const { run, events } = setup({ statuses: [ready(OLD)], activeDownload: true });
+  assert.equal((await run()).message, "active");
+  assert.deepEqual(events, []);
+});
+
+test("reports an active download as incomplete while other ZIPs of its export are missing", async () => {
+  const { run, events } = setup({
+    statuses: [ready(OLD)],
+    activeDownload: true,
+    current: { id: "old", zipNames: SPLIT.old, partCount: 3 },
+    localZips: ["old-001.zip"]
+  });
+  assert.equal((await run()).ok, false);
+  assert.deepEqual(events, ["manual"]);
+});
+
+test("reads each distinct part from Google's download links", () => {
+  assert.deepEqual(parseTakeoutPartIndexes([
+    "takeout/download?j=298d0177&i=10&user=1",
+    "takeout/download?j=298d0177&i=2&user=1",
+    "https://takeout.google.com/takeout/download?j=298d0177&user=1&i=0",
+    "takeout/download?j=298d0177&i=2&user=1",
+    "takeout/download?j=298d0177"
+  ]), [0, 2, 10]);
 });
 
 test("records used exports separately for each profile and survives saving to disk", () => {

@@ -1,8 +1,14 @@
-import type { AutomationResult, TakeoutArchiveStatus, UserProfile } from "./types.js";
+import type { AutomationResult, CurrentTakeoutExport, TakeoutArchiveStatus, UserProfile } from "./types.js";
 
 export interface TakeoutArchive {
   id: string;
   href: string;
+}
+
+export interface TakeoutArchiveDetails {
+  zipNames: string[];
+  partIndexes: number[];
+  limitReached: boolean;
 }
 
 export interface TakeoutExportStatus {
@@ -15,8 +21,8 @@ export interface TakeoutExportPage {
   waitOrThrow(): Promise<void>;
   waitForActiveDownload(): Promise<AutomationResult | null>;
   inspectExports(): Promise<TakeoutExportStatus>;
-  openArchive(archive: TakeoutArchive): Promise<{ zipNames: string[]; limitReached: boolean }>;
-  downloadOpenArchive(archive: TakeoutArchive): Promise<AutomationResult | "limit-reached">;
+  openArchive(archive: TakeoutArchive): Promise<TakeoutArchiveDetails>;
+  downloadPart(archive: TakeoutArchive, partIndex: number | null): Promise<AutomationResult | "limit-reached">;
   createExport(): Promise<void>;
   countCurrentBackupFiles(): number;
   requireManualAction(message: string): AutomationResult;
@@ -26,6 +32,8 @@ export interface TakeoutExportPage {
 export interface TakeoutArchiveHistory {
   get(id: string): TakeoutArchiveStatus | null;
   set(id: string, status: TakeoutArchiveStatus): void;
+  getCurrent(): CurrentTakeoutExport | null;
+  setCurrent(current: CurrentTakeoutExport): void;
 }
 
 interface SyncTakeoutExportOptions {
@@ -49,6 +57,24 @@ export function parseTakeoutZipNames(text: string) {
   return [...new Set(text.match(/takeout-\d{8}T\d{6}Z(?:-\d+)*\.zip/g) ?? [])];
 }
 
+export const TAKEOUT_DOWNLOAD_LINKS_SCRIPT = `Array.from(document.querySelectorAll('a[href*="takeout/download"]'), (link) => link.getAttribute('href'))`;
+
+// Google numbers the parts of a split export with the "i" parameter of each download link.
+export function parseTakeoutPartIndexes(hrefs: string[]) {
+  const indexes = hrefs.flatMap((href) => {
+    const index = href.match(/[?&]i=(\d+)(?:&|$)/)?.[1];
+    return index ? [Number(index)] : [];
+  });
+  return [...new Set(indexes)].sort((a, b) => a - b);
+}
+
+// An empty result is the only proof that an export is completely backed up.
+export function listMissingZips(current: CurrentTakeoutExport, hasValidLocalZip: (zipName: string) => boolean) {
+  const missing = current.zipNames.filter((zipName) => !hasValidLocalZip(zipName));
+  const unnamedCount = Math.max(current.partCount, 1) - current.zipNames.length;
+  return unnamedCount > 0 ? [...missing, `${unnamedCount} ZIP file(s) that Google did not name`] : missing;
+}
+
 export function recordTakeoutArchive(profiles: UserProfile[], profileId: string, archiveId: string, status: TakeoutArchiveStatus): UserProfile[] {
   return profiles.map((profile) => profile.id === profileId
     ? { ...profile, takeoutArchives: { ...profile.takeoutArchives, [archiveId]: status } }
@@ -56,8 +82,44 @@ export function recordTakeoutArchive(profiles: UserProfile[], profileId: string,
 }
 
 export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }: SyncTakeoutExportOptions): Promise<AutomationResult> {
-  // Without listed ZIP names there is no proof that every part was downloaded.
-  const isFullyDownloaded = (zipNames: string[]) => zipNames.length > 0 && zipNames.every(hasValidLocalZip);
+  const reportIncomplete = (missing: string[]) => {
+    log("warn", "Takeout backup is incomplete", { missing });
+    return page.requireManualAction(`The backup is incomplete, so cleanup stays locked. Missing: ${missing.join(", ")}. Start the Takeout check again to download what is missing.`);
+  };
+
+  const downloadMissingParts = async (archive: TakeoutArchive, { zipNames, partIndexes }: TakeoutArchiveDetails): Promise<AutomationResult | "limit-reached"> => {
+    const current = { id: archive.id, zipNames, partCount: partIndexes.length };
+    history.setCurrent(current);
+
+    // Names and links can be paired only when Google lists the same number of each; otherwise try every link.
+    const sortedNames = [...zipNames].sort();
+    const parts = (partIndexes.length > 0 ? partIndexes : [null])
+      .map((index, position) => ({ index, zipName: zipNames.length === partIndexes.length ? sortedNames[position] : null }))
+      .filter(({ zipName }) => !zipName || !hasValidLocalZip(zipName));
+
+    for (const [position, { index, zipName }] of parts.entries()) {
+      // Google's password prompt can leave the archive page, so reopen it before each later part.
+      if (position > 0 && (await page.openArchive(archive)).limitReached) {
+        return "limit-reached";
+      }
+      log("info", "Downloading Takeout ZIP", { id: archive.id, part: position + 1, of: parts.length, zipName });
+      const result = await page.downloadPart(archive, index);
+      if (result === "limit-reached" || !result.ok) {
+        return result;
+      }
+      if (zipName && !hasValidLocalZip(zipName)) {
+        break;
+      }
+    }
+
+    const missing = listMissingZips(current, hasValidLocalZip);
+    if (missing.length > 0) {
+      return reportIncomplete(missing);
+    }
+    history.set(archive.id, "downloaded");
+    log("info", "Recorded Takeout export as downloaded", { id: archive.id, zipNames });
+    return { ok: true, message: `Downloaded and validated all ${zipNames.length} ZIP file(s) of the Takeout export.` };
+  };
 
   const openUnusedArchive = async (archives: TakeoutArchive[]) => {
     for (const archive of archives) {
@@ -67,8 +129,9 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
         continue;
       }
 
-      const { zipNames, limitReached } = await page.openArchive(archive);
-      if (isFullyDownloaded(zipNames)) {
+      const details = await page.openArchive(archive);
+      const { zipNames, partIndexes, limitReached } = details;
+      if (listMissingZips({ id: archive.id, zipNames, partCount: partIndexes.length }, hasValidLocalZip).length === 0) {
         history.set(archive.id, "downloaded");
         log("info", "Skipping Takeout export because its ZIP files are already in a backup folder", { id: archive.id, zipNames });
         continue;
@@ -78,7 +141,7 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
         log("warn", "Skipping Takeout export because it reached Google's download limit", { id: archive.id });
         continue;
       }
-      return { archive, zipNames };
+      return { archive, details };
     }
     return null;
   };
@@ -91,6 +154,14 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
     await page.waitOrThrow();
     const activeDownload = await page.waitForActiveDownload();
     if (activeDownload) {
+      const current = history.getCurrent();
+      const missing = current ? listMissingZips(current, hasValidLocalZip) : [];
+      if (missing.length > 0) {
+        return reportIncomplete(missing);
+      }
+      if (current) {
+        history.set(current.id, "downloaded");
+      }
       return activeDownload;
     }
 
@@ -104,19 +175,13 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
 
     const unused = await openUnusedArchive(status.readyArchives);
     if (unused) {
-      const { archive, zipNames } = unused;
-      log("info", "Downloading ready Takeout export", { id: archive.id, zipNames });
-      const result = await page.downloadOpenArchive(archive);
+      const { archive, details } = unused;
+      log("info", "Downloading ready Takeout export", { id: archive.id, zipNames: details.zipNames, partIndexes: details.partIndexes });
+      const result = await downloadMissingParts(archive, details);
       if (result === "limit-reached") {
         history.set(archive.id, "limit-reached");
         log("warn", "Takeout export reached Google's download limit; looking for another export", { id: archive.id });
         continue;
-      }
-      if (isFullyDownloaded(zipNames)) {
-        history.set(archive.id, "downloaded");
-        log("info", "Recorded Takeout export as downloaded", { id: archive.id });
-      } else {
-        log("warn", "Takeout export was not recorded as downloaded because not every ZIP could be confirmed", { id: archive.id, zipNames });
       }
       return result;
     }
@@ -127,7 +192,9 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
     }
 
     const existingFileCount = page.countCurrentBackupFiles();
-    if (existingFileCount > 0) {
+    const current = history.getCurrent();
+    const backupIsIncomplete = current !== null && listMissingZips(current, hasValidLocalZip).length > 0;
+    if (existingFileCount > 0 && !backupIsIncomplete) {
       log("info", "New Takeout export request skipped because ZIP file(s) already exist in the backup folder", { existingFileCount });
       return { ok: true, message: `Validated ${existingFileCount} existing Takeout ZIP file(s).` };
     }

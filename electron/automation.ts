@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { evaluateCleanupAction } from "./cleanupSafety.js";
 import { waitForDownloadStartSignal } from "./downloadStartWait.js";
-import { getTakeoutArchiveId, parseTakeoutZipNames, syncTakeoutExport, TAKEOUT_PAGE_TEXT_SCRIPT } from "./takeoutExportFlow.js";
+import { getTakeoutArchiveId, parseTakeoutPartIndexes, parseTakeoutZipNames, syncTakeoutExport, TAKEOUT_DOWNLOAD_LINKS_SCRIPT, TAKEOUT_PAGE_TEXT_SCRIPT } from "./takeoutExportFlow.js";
 import type { TakeoutArchive, TakeoutArchiveHistory } from "./takeoutExportFlow.js";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -94,7 +94,7 @@ export class AutomationRunner {
           },
           inspectExports: () => this.openTakeoutAndInspect(),
           openArchive: (archive) => this.openTakeoutArchive(archive),
-          downloadOpenArchive: () => this.downloadOpenTakeoutArchive(),
+          downloadPart: (_archive, partIndex) => this.downloadTakeoutPart(partIndex),
           createExport: () => this.createGooglePhotosExport(archiveSize),
           countCurrentBackupFiles: () => this.browser.validateDownloads({ silent: true }).length,
           requireManualAction: (message) => {
@@ -289,10 +289,11 @@ export class AutomationRunner {
       const text = await this.browser.executeScript<string>(TAKEOUT_PAGE_TEXT_SCRIPT);
       zipNames = parseTakeoutZipNames(text);
     }
-    return { zipNames, limitReached: await this.detectTakeoutDownloadLimitReached() };
+    const partIndexes = parseTakeoutPartIndexes(await this.browser.executeScript<string[]>(TAKEOUT_DOWNLOAD_LINKS_SCRIPT));
+    return { zipNames, partIndexes, limitReached: await this.detectTakeoutDownloadLimitReached() };
   }
 
-  private async downloadOpenTakeoutArchive(): Promise<AutomationResult | "limit-reached"> {
+  private async downloadTakeoutPart(partIndex: number | null): Promise<AutomationResult | "limit-reached"> {
     await this.waitOrThrow();
     await this.browser.prepareForDownloadInteraction();
 
@@ -324,7 +325,11 @@ export class AutomationRunner {
           text.includes('access_log') ||
           text.includes('see report') ||
           text.includes('report');
-        const controls = Array.from(document.querySelectorAll('a, button, [role="button"]'));
+        const partIndex = ${JSON.stringify(partIndex)};
+        const isRequestedPart = (el) => partIndex === null ||
+          new URLSearchParams((el.getAttribute('href') || '').split('?')[1] || '').get('i') === String(partIndex);
+        const controls = Array.from(document.querySelectorAll('a, button, [role="button"]')).filter(isRequestedPart);
+        if (partIndex !== null) controls[0]?.scrollIntoView({ block: 'center', behavior: 'instant' });
         const targets = controls.map((el) => {
           const text = textFor(el);
           const containerText = (el.closest('section, article, li, div')?.textContent || '').toLowerCase();
@@ -403,13 +408,7 @@ export class AutomationRunner {
       }
     }
 
-    if (this.browser.getActiveDownloadCount() === 0) {
-      const existingFiles = this.browser.validateDownloads({ silent: true });
-      if (existingFiles.length > 0) {
-        this.logger.log("info", "No active download remains because the Takeout ZIP already exists locally", { files: existingFiles });
-        return { ok: true, message: `Validated ${existingFiles.length} existing Takeout ZIP file(s).` };
-      }
-
+    if (this.browser.getActiveDownloadCount() === 0 && this.browser.getDownloadEventCount() === initialDownloadEventCount) {
       const debugPath = await this.dumpTakeoutDebug("takeout-no-download-after-click");
       this.logger.log("warn", "No download started after clicking Takeout Download; automated retry is paused for manual Google confirmation", { debugPath });
       this.status = "needs-manual-action";
@@ -429,18 +428,19 @@ export class AutomationRunner {
   }
 
   private async waitForDownloadStartOrLimit(initialDownloadEventCount: number) {
+    const hasDownloadStarted = () => this.browser.getActiveDownloadCount() > 0 || this.browser.getDownloadEventCount() > initialDownloadEventCount;
     return waitForDownloadStartSignal({
       timeoutMs: 20000,
       pollIntervalMs: 1000,
       waitForReady: () => this.waitOrThrow(),
-      waitForManualAuthentication: () => this.waitForGoogleAuthenticationIfNeeded(),
+      waitForManualAuthentication: () => this.waitForGoogleAuthenticationIfNeeded(hasDownloadStarted),
       detectDownloadLimit: () => this.detectTakeoutDownloadLimitReachedSafely(),
-      hasDownloadStarted: () => this.browser.getActiveDownloadCount() > 0 || this.browser.getDownloadEventCount() > initialDownloadEventCount,
+      hasDownloadStarted,
       sleep
     });
   }
 
-  private async waitForGoogleAuthenticationIfNeeded() {
+  private async waitForGoogleAuthenticationIfNeeded(hasDownloadStarted: () => boolean) {
     if (!await this.browser.isManualGoogleAuthPage()) {
       return false;
     }
@@ -451,7 +451,7 @@ export class AutomationRunner {
     this.notifyState();
 
     try {
-      while (await this.browser.isManualGoogleAuthPage()) {
+      while (!hasDownloadStarted() && await this.browser.isManualGoogleAuthPage()) {
         if (this.stopped) {
           throw new Error("Automation stopped.");
         }

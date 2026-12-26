@@ -11,7 +11,7 @@ It runs a visible, user-controlled Google browser session inside Electron. The u
 - Requests Google Takeout exports for Google Photos.
 - Reuses in-progress or ready Google Photos Takeout exports that were not already downloaded, and requests a new one otherwise.
 - Downloads Takeout ZIP files into a dated local backup folder.
-- Validates local ZIP files before cleanup actions are enabled.
+- Validates local ZIP files, including every part of a split export, before cleanup actions are enabled.
 - Opens Google Photos, selects backed-up media, and moves it to trash.
 - Requires final local confirmation before emptying trash.
 - Stores logs and screenshots locally for review.

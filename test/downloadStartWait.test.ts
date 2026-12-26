@@ -57,3 +57,20 @@ test("reports no download so the caller can stop instead of restarting the expor
 
   assert.equal(outcome, "no-download");
 });
+
+test("continues when the download starts while Google still shows its sign-in page", async () => {
+  let checks = 0;
+  const outcome = await waitForDownloadStartSignal({
+    timeoutMs: 20_000,
+    pollIntervalMs: 1_000,
+    waitForReady: async () => {
+      checks += 1;
+      assert.ok(checks < 5, "kept waiting after the download started");
+    },
+    waitForManualAuthentication: async () => true,
+    detectDownloadLimit: async () => false,
+    hasDownloadStarted: () => true,
+    sleep: async () => {}
+  });
+  assert.equal(outcome, "download-started");
+});
