@@ -1,5 +1,4 @@
-import type { TakeoutArchiveStatus } from "./takeoutExportFlow.js";
-
+// The preload build compiles this file as CommonJS, so it must not import main-process modules.
 export type WorkflowStep =
   | "welcome"
   | "backup-folder"
@@ -72,6 +71,8 @@ export interface StorageUsageSummary {
   items: StorageUsageItem[];
   fetchedAt: string;
 }
+
+export type TakeoutArchiveStatus = "downloaded" | "limit-reached";
 
 export interface UserProfile {
   id: string;

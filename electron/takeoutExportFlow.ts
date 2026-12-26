@@ -1,6 +1,4 @@
-import type { AutomationResult, UserProfile } from "./types.js";
-
-export type TakeoutArchiveStatus = "downloaded" | "limit-reached";
+import type { AutomationResult, TakeoutArchiveStatus, UserProfile } from "./types.js";
 
 export interface TakeoutArchive {
   id: string;

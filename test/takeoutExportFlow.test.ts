@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import { getTakeoutArchiveId, parseTakeoutZipNames, recordTakeoutArchive, syncTakeoutExport, TAKEOUT_PAGE_TEXT_SCRIPT } from "../electron/takeoutExportFlow.ts";
-import type { TakeoutArchiveStatus, TakeoutExportPage, TakeoutExportStatus } from "../electron/takeoutExportFlow.ts";
+import type { TakeoutExportPage, TakeoutExportStatus } from "../electron/takeoutExportFlow.ts";
+import type { TakeoutArchiveStatus } from "../electron/types.ts";
 
 const OLD = { id: "old", href: "https://takeout.google.com/manage/archive/old" };
 const NEW = { id: "new", href: "https://takeout.google.com/manage/archive/new" };
