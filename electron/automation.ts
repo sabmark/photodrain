@@ -26,12 +26,13 @@ interface PhotosSelectionCandidate {
 export class AutomationRunner {
   private status: AutomationStatus = "idle";
   private stopped = false;
+  private isRunProfileActive: () => boolean = () => true;
 
   constructor(
     private readonly browser: BrowserController,
     private readonly logger: AutomationLogger,
     private readonly getBackupFolder: () => string | null,
-    private readonly getTakeoutRecords: () => { history: TakeoutArchiveHistory; hasValidLocalZip: (zipName: string) => boolean },
+    private readonly getTakeoutRecords: () => { isProfileActive: () => boolean; history: TakeoutArchiveHistory; hasValidLocalZip: (zipName: string) => boolean },
     private readonly downloadsAreComplete: () => boolean,
     private readonly setLastScreenshot: (path: string) => void,
     private readonly notifyState: () => void
@@ -75,8 +76,11 @@ export class AutomationRunner {
         throw new Error("Select a backup folder before checking Takeout exports.");
       }
 
+      const { isProfileActive, history, hasValidLocalZip } = this.getTakeoutRecords();
+      this.isRunProfileActive = isProfileActive;
       return syncTakeoutExport({
-        ...this.getTakeoutRecords(),
+        history,
+        hasValidLocalZip,
         log: (level, message, details) => this.logger.log(level, message, details),
         page: {
           waitOrThrow: () => this.waitOrThrow(),
@@ -1640,6 +1644,7 @@ export class AutomationRunner {
   private async run(label: string, action: () => Promise<AutomationResult>): Promise<AutomationResult> {
     this.status = "running";
     this.stopped = false;
+    this.isRunProfileActive = () => true;
     this.logger.log("info", `${label} started`);
     await this.updateAutomationBrowserLock(true);
     this.notifyState();
@@ -1682,6 +1687,9 @@ export class AutomationRunner {
       throw new Error("Automation stopped.");
     }
     await sleep(1000);
+    if (!this.isRunProfileActive()) {
+      throw new Error("The Google profile changed during the Takeout check. Start the check again for the selected profile.");
+    }
   }
 
   private async sleepWithPause(ms: number) {

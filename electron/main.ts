@@ -33,6 +33,7 @@ const automation = new AutomationRunner(
       throw new Error("Select a Google profile before checking Takeout exports.");
     }
     return {
+      isProfileActive: () => getActiveProfile()?.id === profile.id,
       history: getTakeoutArchiveHistory(profile.id),
       hasValidLocalZip: (zipName) => findInBackupFolders(profile.backupRootFolder, profile.backupFolder, zipName, (filePath) => inspectZipCompletion(filePath).valid)
     };

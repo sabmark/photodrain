@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getTakeoutArchiveId, parseTakeoutZipNames, syncTakeoutExport } from "../electron/takeoutExportFlow.ts";
+import { getTakeoutArchiveId, parseTakeoutZipNames, recordTakeoutArchive, syncTakeoutExport } from "../electron/takeoutExportFlow.ts";
 import type { TakeoutArchiveStatus, TakeoutExportPage, TakeoutExportStatus } from "../electron/takeoutExportFlow.ts";
 
 const OLD = { id: "old", href: "https://takeout.google.com/manage/archive/old" };
@@ -155,8 +155,6 @@ test("requests a Photos export after another product's export finishes", async (
 });
 
 test("returns the result of a download that is already active", async () => {
-  const { run, events } = setup({ statuses: [ready(OLD)] });
-  assert.ok(run);
   const result = await syncTakeoutExport({
     page: { waitOrThrow: async () => {}, waitForActiveDownload: async () => ({ ok: true, message: "active" }) } as unknown as TakeoutExportPage,
     history: { get: () => null, set: () => {} },
@@ -164,7 +162,18 @@ test("returns the result of a download that is already active", async () => {
     log: () => {}
   });
   assert.equal(result.message, "active");
-  assert.deepEqual(events, []);
+});
+
+test("records used exports separately for each profile and survives saving to disk", () => {
+  const profiles = [
+    { id: "a", name: "A", backupFolder: null },
+    { id: "b", name: "B", backupFolder: null, takeoutArchives: { first: "limit-reached" as const } }
+  ];
+  const saved = JSON.parse(JSON.stringify(recordTakeoutArchive(profiles, "b", "second", "downloaded")));
+  assert.deepEqual(saved, [
+    profiles[0],
+    { ...profiles[1], takeoutArchives: { first: "limit-reached", second: "downloaded" } }
+  ]);
 });
 
 test("reads the archive ID from Google's archive links", () => {

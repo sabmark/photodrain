@@ -1,4 +1,5 @@
 import Store from "electron-store";
+import { recordTakeoutArchive } from "./takeoutExportFlow.js";
 import type { TakeoutArchiveHistory } from "./takeoutExportFlow.js";
 import type { UserProfile } from "./types.js";
 
@@ -110,15 +111,10 @@ export function updateActiveProfile(patch: Partial<UserProfile>) {
   return profiles.find((profile) => profile.id === activeProfile.id) ?? activeProfile;
 }
 
-// Bound to one profile so switching profiles during a long download cannot misfile the record.
 export function getTakeoutArchiveHistory(profileId: string): TakeoutArchiveHistory {
   return {
     get: (id) => getProfiles().find((profile) => profile.id === profileId)?.takeoutArchives?.[id] ?? null,
-    set: (id, status) => {
-      settingsStore.set("profiles", getProfiles().map((profile) => profile.id === profileId
-        ? { ...profile, takeoutArchives: { ...profile.takeoutArchives, [id]: status } }
-        : profile));
-    }
+    set: (id, status) => settingsStore.set("profiles", recordTakeoutArchive(getProfiles(), profileId, id, status))
   };
 }
 

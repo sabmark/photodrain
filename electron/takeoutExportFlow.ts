@@ -1,4 +1,4 @@
-import type { AutomationResult } from "./types.js";
+import type { AutomationResult, UserProfile } from "./types.js";
 
 export type TakeoutArchiveStatus = "downloaded" | "limit-reached";
 
@@ -46,6 +46,12 @@ export function getTakeoutArchiveId(href: string) {
 
 export function parseTakeoutZipNames(text: string) {
   return [...new Set(text.match(/takeout-\d{8}T\d{6}Z(?:-\d+)*\.zip/g) ?? [])];
+}
+
+export function recordTakeoutArchive(profiles: UserProfile[], profileId: string, archiveId: string, status: TakeoutArchiveStatus): UserProfile[] {
+  return profiles.map((profile) => profile.id === profileId
+    ? { ...profile, takeoutArchives: { ...profile.takeoutArchives, [archiveId]: status } }
+    : profile);
 }
 
 export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }: SyncTakeoutExportOptions): Promise<AutomationResult> {

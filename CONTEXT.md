@@ -10,6 +10,7 @@ PhotoDrain is a private Electron desktop app for local Google Photos backup and 
 - **Backup root folder**: The user-selected local directory where dated backup folders are created.
 - **Dated backup folder**: The per-day folder inside the backup root, named with `YYYY-MM-DD`.
 - **Takeout export**: A Google Takeout archive request containing Google Photos data.
+- **Used Takeout export**: A Takeout export whose listed ZIP files were all downloaded and validated for a profile. PhotoDrain does not download it again.
 - **Validated ZIP**: A local non-empty `.zip` file in the backup folder that enables cleanup actions.
 - **Visible browser**: The embedded Google browser session shown to the user for manual sign-in and review.
 - **Final delete confirmation**: The local typed `DELETE` confirmation and checkbox required before emptying Google Photos trash.
