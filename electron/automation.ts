@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { evaluateCleanupAction } from "./cleanupSafety.js";
 import { waitForDownloadStartSignal } from "./downloadStartWait.js";
-import { getTakeoutArchiveId, parseTakeoutZipNames, syncTakeoutExport } from "./takeoutExportFlow.js";
+import { getTakeoutArchiveId, parseTakeoutZipNames, syncTakeoutExport, TAKEOUT_PAGE_TEXT_SCRIPT } from "./takeoutExportFlow.js";
 import type { TakeoutArchive, TakeoutArchiveHistory } from "./takeoutExportFlow.js";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -286,7 +286,7 @@ export class AutomationRunner {
     let zipNames: string[] = [];
     for (let attempt = 0; attempt < 5 && zipNames.length === 0; attempt += 1) {
       await this.waitOrThrow();
-      const text = await this.browser.executeScript<string>("(document.body?.innerText || '') + ' ' + (document.body?.textContent || '')");
+      const text = await this.browser.executeScript<string>(TAKEOUT_PAGE_TEXT_SCRIPT);
       zipNames = parseTakeoutZipNames(text);
     }
     return { zipNames, limitReached: await this.detectTakeoutDownloadLimitReached() };

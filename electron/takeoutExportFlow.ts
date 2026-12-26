@@ -44,6 +44,9 @@ export function getTakeoutArchiveId(href: string) {
   return href.match(/\/manage\/archive\/([^/?#]+)/)?.[1] ?? null;
 }
 
+// Visible text only: Google's hidden page data also names ZIPs that are not offered for download.
+export const TAKEOUT_PAGE_TEXT_SCRIPT = "document.body?.innerText || ''";
+
 export function parseTakeoutZipNames(text: string) {
   return [...new Set(text.match(/takeout-\d{8}T\d{6}Z(?:-\d+)*\.zip/g) ?? [])];
 }

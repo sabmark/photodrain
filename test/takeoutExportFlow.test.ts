@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getTakeoutArchiveId, parseTakeoutZipNames, recordTakeoutArchive, syncTakeoutExport } from "../electron/takeoutExportFlow.ts";
+import vm from "node:vm";
+import { getTakeoutArchiveId, parseTakeoutZipNames, recordTakeoutArchive, syncTakeoutExport, TAKEOUT_PAGE_TEXT_SCRIPT } from "../electron/takeoutExportFlow.ts";
 import type { TakeoutArchiveStatus, TakeoutExportPage, TakeoutExportStatus } from "../electron/takeoutExportFlow.ts";
 
 const OLD = { id: "old", href: "https://takeout.google.com/manage/archive/old" };
@@ -180,6 +181,13 @@ test("reads the archive ID from Google's archive links", () => {
   assert.equal(getTakeoutArchiveId("https://takeout.google.com/manage/archive/298d0177-58e3-42a8-8ce7-5e8106f8b2b1"), "298d0177-58e3-42a8-8ce7-5e8106f8b2b1");
   assert.equal(getTakeoutArchiveId("./manage/archive/abc_-1?quotaExceeded=true"), "abc_-1");
   assert.equal(getTakeoutArchiveId("https://takeout.google.com/manage"), null);
+});
+
+test("ignores ZIP names that appear only in the archive page's hidden data", () => {
+  const visible = "Downloadable Zips: takeout-20261220T174230Z-1-001.zip (Number of times already downloaded: 1)";
+  const document = { body: { innerText: visible, textContent: `${visible} data:["takeout-20261220T174230Z-001.zip"]` } };
+  const text = vm.runInNewContext(TAKEOUT_PAGE_TEXT_SCRIPT, { document }) as string;
+  assert.deepEqual(parseTakeoutZipNames(text), ["takeout-20261220T174230Z-1-001.zip"]);
 });
 
 test("reads every distinct ZIP name from Google's archive summary", () => {
