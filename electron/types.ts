@@ -1,3 +1,5 @@
+import type { TakeoutArchiveStatus } from "./takeoutExportFlow.js";
+
 export type WorkflowStep =
   | "welcome"
   | "backup-folder"
@@ -82,6 +84,7 @@ export interface UserProfile {
   color?: string | null;
   pendingLogin?: boolean | null;
   previousProfileId?: string | null;
+  takeoutArchives?: Record<string, TakeoutArchiveStatus>;
 }
 
 export interface AppState {

@@ -1,4 +1,5 @@
 import Store from "electron-store";
+import type { TakeoutArchiveHistory } from "./takeoutExportFlow.js";
 import type { UserProfile } from "./types.js";
 
 export interface SettingsSchema {
@@ -107,6 +108,18 @@ export function updateActiveProfile(patch: Partial<UserProfile>) {
   const profiles = getProfiles().map((profile) => profile.id === activeProfile.id ? { ...profile, ...patch, id: profile.id } : profile);
   settingsStore.set("profiles", profiles);
   return profiles.find((profile) => profile.id === activeProfile.id) ?? activeProfile;
+}
+
+// Bound to one profile so switching profiles during a long download cannot misfile the record.
+export function getTakeoutArchiveHistory(profileId: string): TakeoutArchiveHistory {
+  return {
+    get: (id) => getProfiles().find((profile) => profile.id === profileId)?.takeoutArchives?.[id] ?? null,
+    set: (id, status) => {
+      settingsStore.set("profiles", getProfiles().map((profile) => profile.id === profileId
+        ? { ...profile, takeoutArchives: { ...profile.takeoutArchives, [id]: status } }
+        : profile));
+    }
+  };
 }
 
 export function createProfile() {

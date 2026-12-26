@@ -6,6 +6,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { evaluateCleanupAction } from "./cleanupSafety.js";
 import { waitForDownloadStartSignal } from "./downloadStartWait.js";
+import { getTakeoutArchiveId, parseTakeoutZipNames, syncTakeoutExport } from "./takeoutExportFlow.js";
+import type { TakeoutArchive, TakeoutArchiveHistory } from "./takeoutExportFlow.js";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const FINAL_DELETE_CONFIRMATION = "DELETE";
@@ -29,6 +31,7 @@ export class AutomationRunner {
     private readonly browser: BrowserController,
     private readonly logger: AutomationLogger,
     private readonly getBackupFolder: () => string | null,
+    private readonly getTakeoutRecords: () => { history: TakeoutArchiveHistory; hasValidLocalZip: (zipName: string) => boolean },
     private readonly downloadsAreComplete: () => boolean,
     private readonly setLastScreenshot: (path: string) => void,
     private readonly notifyState: () => void
@@ -72,51 +75,36 @@ export class AutomationRunner {
         throw new Error("Select a backup folder before checking Takeout exports.");
       }
 
-      if (this.browser.getActiveDownloadCount() > 0) {
-        this.logger.log("warn", "Takeout check skipped because a ZIP download is already in progress");
-        const files = await this.browser.waitForDownloadsToFinish(1000 * 60 * 60 * 6);
-        return { ok: true, message: `Download already in progress. Validated ${files.length} Takeout ZIP file(s).` };
-      }
-
-      const existing = await this.openTakeoutAndInspect();
-      if (existing.inProgress) {
-        this.logger.log("info", "Existing Takeout export is still in progress; waiting for it to become downloadable", existing);
-        return this.waitForTakeoutReadyAndDownload();
-      }
-
-      if (existing.readyDownloadCount > 0) {
-        this.logger.log("info", "Existing Takeout export is ready; starting download from Manage exports", existing);
-        return this.downloadReadyTakeoutExport();
-      }
-
-      this.logger.log("info", "No ready or in-progress Google Photos Takeout export found; creating a new Google Photos export", existing);
-      return this.createGooglePhotosExport(archiveSize);
+      return syncTakeoutExport({
+        ...this.getTakeoutRecords(),
+        log: (level, message, details) => this.logger.log(level, message, details),
+        page: {
+          waitOrThrow: () => this.waitOrThrow(),
+          waitForActiveDownload: async () => {
+            if (this.browser.getActiveDownloadCount() === 0) {
+              return null;
+            }
+            this.logger.log("warn", "Takeout check paused because a ZIP download is already in progress");
+            const files = await this.browser.waitForDownloadsToFinish(1000 * 60 * 60 * 6);
+            return { ok: true, message: `Downloaded and validated ${files.length} Takeout ZIP file(s).` };
+          },
+          inspectExports: () => this.openTakeoutAndInspect(),
+          openArchive: (archive) => this.openTakeoutArchive(archive),
+          downloadOpenArchive: () => this.downloadOpenTakeoutArchive(),
+          createExport: () => this.createGooglePhotosExport(archiveSize),
+          countCurrentBackupFiles: () => this.browser.validateDownloads({ silent: true }).length,
+          requireManualAction: (message) => {
+            this.status = "needs-manual-action";
+            this.notifyState();
+            return { ok: false, message };
+          },
+          sleep: (ms) => this.sleepWithPause(ms)
+        }
+      });
     });
   }
 
-  private async createGooglePhotosExport(archiveSize: string): Promise<AutomationResult> {
-    if (this.browser.getActiveDownloadCount() > 0) {
-      this.logger.log("warn", "New Takeout export request blocked because a ZIP download is already in progress");
-      const files = await this.browser.waitForDownloadsToFinish(1000 * 60 * 60 * 6);
-      return { ok: true, message: `Download already in progress. Validated ${files.length} Takeout ZIP file(s).` };
-    }
-
-    const existingFiles = this.browser.validateDownloads({ silent: true });
-    if (existingFiles.length > 0) {
-      this.logger.log("info", "New Takeout export request skipped because ZIP file(s) already exist in the backup folder", { files: existingFiles });
-      return { ok: true, message: `Validated ${existingFiles.length} existing Takeout ZIP file(s).` };
-    }
-
-    const existingExport = await this.openTakeoutAndInspect();
-    if (existingExport.inProgress) {
-      this.logger.log("info", "New Takeout export request skipped because an export is already in progress; waiting for it instead", existingExport);
-      return this.waitForTakeoutReadyAndDownload();
-    }
-    if (existingExport.readyDownloadCount > 0) {
-      this.logger.log("info", "New Takeout export request skipped because a Google Photos export is already ready; downloading it instead", existingExport);
-      return this.downloadReadyTakeoutExport();
-    }
-
+  private async createGooglePhotosExport(archiveSize: string) {
     await this.browser.open("https://takeout.google.com/");
     await this.waitForReady();
     await this.clickByText(["Deselect all"]);
@@ -128,57 +116,6 @@ export class AutomationRunner {
     await this.clickByText(["Create export"]);
     await this.waitForAnyText(["Export progress", "Creating a copy", "export is being created", "Manage exports"], 30000);
     this.logger.log("info", "Google Photos Takeout export request appears to be created", { archiveSize });
-    return this.waitForTakeoutReadyAndDownload();
-  }
-
-  async waitForTakeoutReadyAndDownload(): Promise<AutomationResult> {
-    const pollIntervalMs = 60000;
-    const timeoutMs = 1000 * 60 * 60 * 24;
-    const started = Date.now();
-
-    while (Date.now() - started < timeoutMs) {
-      await this.waitOrThrow();
-      if (this.browser.getActiveDownloadCount() > 0) {
-        this.logger.log("warn", "Takeout polling paused because a ZIP download is already in progress");
-        const files = await this.browser.waitForDownloadsToFinish(1000 * 60 * 60 * 6);
-        return { ok: true, message: `Downloaded and validated ${files.length} Takeout ZIP file(s).` };
-      }
-
-      const status = await this.openTakeoutAndInspect();
-
-      if (status.inProgress) {
-        this.logger.log("info", "Takeout export still in progress; waiting before next check", { nextCheckSeconds: pollIntervalMs / 1000, status });
-        await this.sleepWithPause(pollIntervalMs);
-        continue;
-      }
-
-      if (status.downloadLimitReached) {
-        this.logger.log("warn", "Takeout archive download limit reached; creating a new Google Photos export", status);
-        return this.createGooglePhotosExport("50GB");
-      }
-
-      if (status.readyDownloadCount > 0) {
-        this.logger.log("info", "Takeout export became ready for download", status);
-        return this.downloadReadyTakeoutExport();
-      }
-
-      if (status.readyNonPhotosCount > 0) {
-        this.logger.log("warn", "Ready Takeout archive exists but is not Google Photos; ignoring it and creating a new Google Photos export", status);
-        return this.createGooglePhotosExport("50GB");
-      }
-
-      if (!status.inProgress) {
-        this.status = "needs-manual-action";
-        this.notifyState();
-        return {
-          ok: false,
-          message: "Takeout did not show a ready or in-progress Google Photos export. Use the visible browser to inspect Manage exports."
-        };
-      }
-
-    }
-
-    throw new Error("Timed out waiting for the Takeout export to become ready.");
   }
 
   async openGmailForTakeout(): Promise<AutomationResult> {
@@ -196,16 +133,20 @@ export class AutomationRunner {
     await this.waitForReady();
     await this.clickManageExportsIfPresent();
     await this.waitOrThrow();
-    return this.inspectTakeoutExports();
+    const status = await this.inspectTakeoutExports();
+    const readyArchives = status.readyHrefs.flatMap((href): TakeoutArchive[] => {
+      const id = getTakeoutArchiveId(href);
+      return id ? [{ id, href }] : [];
+    });
+    return { ...status, readyArchives };
   }
 
   private async inspectTakeoutExports() {
     return this.browser.executeScript<{
-      readyDownloadCount: number;
+      readyHrefs: string[];
       inProgress: boolean;
       activeExportStatus: string;
       readyNonPhotosCount: number;
-      downloadLimitReached: boolean;
       hasManageExports: boolean;
       hasGooglePhotosText: boolean;
       bodySample: string;
@@ -219,11 +160,6 @@ export class AutomationRunner {
         };
         const textFor = (el) => ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('href') || '')).trim().toLowerCase();
         const body = document.body?.innerText?.toLowerCase() || '';
-        const downloadLimitReached =
-          body.includes("can't download this file again") ||
-          body.includes("cannot download this file again") ||
-          body.includes('maximum number of times') ||
-          body.includes('downloaded this file 5 times');
         const statusTerms = [
           'export in progress',
           'in progress',
@@ -288,7 +224,7 @@ export class AutomationRunner {
           if (text.includes('completed')) score += 100;
           if (text.includes('available until')) score += 50;
           score -= Math.max(0, rect.top) / 1000;
-          return { text, score };
+          return { text, score, href: el.href };
         }).filter(Boolean).sort((a, b) => b.score - a.score);
         const readyPhotosRows = readyRows.filter((row) => row.text.includes('google photos'));
         const readyNonPhotosRows = readyRows.filter((row) => !row.text.includes('google photos'));
@@ -304,11 +240,10 @@ export class AutomationRunner {
           return true;
         });
         return {
-          readyDownloadCount: readyPhotosRows.length,
+          readyHrefs: readyPhotosRows.map((row) => row.href),
           inProgress: activeInProgress,
           activeExportStatus: activeInProgress ? 'in-progress' : readyPhotosRows.length > 0 ? 'ready-google-photos' : readyNonPhotosRows.length > 0 ? 'ready-non-photos-ignored' : activeCanceled ? 'historical-canceled' : activeReady ? 'ready-unknown-ignored' : 'unknown',
           readyNonPhotosCount: readyNonPhotosRows.length,
-          downloadLimitReached,
           hasManageExports: body.includes('manage exports'),
           hasGooglePhotosText: body.includes('google photos'),
           bodySample: (readyPhotosRows[0]?.text || readyNonPhotosRows[0]?.text || activeText).slice(0, 1200)
@@ -339,48 +274,22 @@ export class AutomationRunner {
     }
   }
 
-  private async downloadReadyTakeoutExport(): Promise<AutomationResult> {
+  private async openTakeoutArchive(archive: TakeoutArchive) {
+    this.logger.log("info", "Opening ready Takeout archive detail", { href: archive.href });
+    await this.browser.open(archive.href);
+    await this.waitForReady();
+
+    let zipNames: string[] = [];
+    for (let attempt = 0; attempt < 5 && zipNames.length === 0; attempt += 1) {
+      await this.waitOrThrow();
+      const text = await this.browser.executeScript<string>("(document.body?.innerText || '') + ' ' + (document.body?.textContent || '')");
+      zipNames = parseTakeoutZipNames(text);
+    }
+    return { zipNames, limitReached: await this.detectTakeoutDownloadLimitReached() };
+  }
+
+  private async downloadOpenTakeoutArchive(): Promise<AutomationResult | "limit-reached"> {
     await this.waitOrThrow();
-    const readyArchiveHref = await this.browser.executeScript<string | null>(`
-      (() => {
-        const visible = (el) => {
-          if (!(el instanceof HTMLElement)) return false;
-          const rect = el.getBoundingClientRect();
-          const style = window.getComputedStyle(el);
-          return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
-        };
-        const textFor = (el) => ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('href') || '')).trim().toLowerCase();
-        const row = Array.from(document.querySelectorAll('a[href*="/manage/archive/"], a[href*="./manage/archive/"]')).map((el) => {
-          const text = textFor(el);
-          const rect = el.getBoundingClientRect();
-          const isFailed = ['canceled', 'cancelled', 'expired', 'failed'].some((term) => text.includes(term));
-          const isReady = text.includes('completed') || text.includes('ready') || text.includes('available until');
-          let score = 0;
-          if (!visible(el) || isFailed || !isReady) return null;
-          if (!text.includes('google photos')) return null;
-          if (text.includes('google photos')) score += 1000;
-          if (text.includes('completed')) score += 100;
-          if (text.includes('available until')) score += 50;
-          score -= Math.max(0, rect.top) / 1000;
-          return { href: el instanceof HTMLAnchorElement ? el.href : el.getAttribute('href'), score };
-        }).filter(Boolean).sort((a, b) => b.score - a.score)[0];
-        return row?.href || null;
-      })();
-    `);
-
-    if (readyArchiveHref) {
-      this.logger.log("info", "Opening ready Takeout archive detail", { href: readyArchiveHref });
-      await this.browser.open(readyArchiveHref);
-      await this.waitForReady();
-    }
-
-    const downloadLimitReached = await this.detectTakeoutDownloadLimitReached();
-
-    if (downloadLimitReached) {
-      this.logger.log("warn", "Takeout archive download limit reached on detail page; creating a new Google Photos export");
-      return this.createGooglePhotosExport("50GB");
-    }
-
     await this.browser.prepareForDownloadInteraction();
 
     const result = await this.browser.executeScript<{ candidates: Array<{ text: string; x: number; y: number; score: number }> }>(`
@@ -482,8 +391,8 @@ export class AutomationRunner {
           const files = await this.browser.waitForDownloadsToFinish(1000 * 60 * 60 * 6, downloadEventCount);
           return { ok: true, message: `Downloaded and validated ${files.length} Takeout ZIP file(s).` };
         }
-        this.logger.log("warn", "Takeout archive download limit appeared after clicking Download; creating a new Google Photos export", { clickOutcome, debugPath });
-        return this.createGooglePhotosExport("50GB");
+        this.logger.log("warn", "Takeout archive download limit appeared after clicking Download", { clickOutcome, debugPath });
+        return "limit-reached";
       }
       if (clickOutcome === "download-started") {
         break;

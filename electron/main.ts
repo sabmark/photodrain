@@ -2,11 +2,12 @@ import { BrowserWindow, Menu, app, ipcMain, shell } from "electron";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AutomationRunner } from "./automation.js";
-import { ensureBackupFolder, getDatedBackupFolder } from "./backupFolder.js";
+import { ensureBackupFolder, findInBackupFolders, getDatedBackupFolder } from "./backupFolder.js";
 import { BrowserController } from "./browserController.js";
 import { AutomationLogger } from "./logger.js";
-import { createProfile, deleteProfile, ensureProfiles, getActiveProfile, getProfiles, isPendingProfile, prunePendingProfiles, settingsStore, switchProfile, updateActiveProfile } from "./store.js";
+import { createProfile, deleteProfile, ensureProfiles, getActiveProfile, getProfiles, getTakeoutArchiveHistory, isPendingProfile, prunePendingProfiles, settingsStore, switchProfile, updateActiveProfile } from "./store.js";
 import type { AppState, FinalDeletePayload } from "./types.js";
+import { inspectZipCompletion } from "./zipValidation.js";
 
 let mainWindow: BrowserWindow | null = null;
 let lastScreenshotPath: string | null = null;
@@ -26,6 +27,16 @@ const automation = new AutomationRunner(
   browser,
   logger,
   getBackupFolder,
+  () => {
+    const profile = getActiveProfile();
+    if (!profile) {
+      throw new Error("Select a Google profile before checking Takeout exports.");
+    }
+    return {
+      history: getTakeoutArchiveHistory(profile.id),
+      hasValidLocalZip: (zipName) => findInBackupFolders(profile.backupRootFolder, profile.backupFolder, zipName, (filePath) => inspectZipCompletion(filePath).valid)
+    };
+  },
   () => browser.getDownloadedFiles().length > 0,
   (filePath) => {
     lastScreenshotPath = filePath;

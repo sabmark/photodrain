@@ -12,3 +12,23 @@ export function ensureBackupFolder(folder: string | null | undefined) {
   fs.mkdirSync(folder, { recursive: true });
   return folder;
 }
+
+export function findInBackupFolders(
+  rootFolder: string | null | undefined,
+  fallbackFolder: string | null | undefined,
+  filename: string,
+  isValid: (filePath: string) => boolean
+) {
+  const folders = fallbackFolder ? [fallbackFolder] : [];
+  if (rootFolder && fs.existsSync(rootFolder)) {
+    for (const entry of fs.readdirSync(rootFolder, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(entry.name)) {
+        folders.push(path.join(rootFolder, entry.name));
+      }
+    }
+  }
+  return folders.some((folder) => {
+    const filePath = path.join(folder, filename);
+    return fs.existsSync(filePath) && isValid(filePath);
+  });
+}

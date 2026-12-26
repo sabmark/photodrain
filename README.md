@@ -9,7 +9,7 @@ It runs a visible, user-controlled Google browser session inside Electron. The u
 - Creates separate local Google profiles with isolated persistent Electron sessions.
 - Caches the logged-in Google profile name, email, and avatar for switching accounts.
 - Requests Google Takeout exports for Google Photos.
-- Reuses existing in-progress or ready Google Photos Takeout exports when possible.
+- Reuses in-progress or ready Google Photos Takeout exports that were not already downloaded, and requests a new one otherwise.
 - Downloads Takeout ZIP files into a dated local backup folder.
 - Validates local ZIP files before cleanup actions are enabled.
 - Opens Google Photos, selects backed-up media, and moves it to trash.

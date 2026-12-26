@@ -69,6 +69,7 @@ Manual checks are required for changes that touch profile flow, backup folders, 
 - Confirm an existing in-progress Google Photos export is detected and waited on rather than duplicated.
 - Confirm an existing ready Google Photos export is downloaded from Manage exports.
 - Confirm a new Google Photos Takeout export can be requested when no usable export exists.
+- On a later date, confirm an export that was already downloaded is skipped and a new one is requested, even while Google still offers the old one.
 - Confirm active downloads show progress and finish into the dated backup folder.
 - Confirm canceling an active download removes incomplete local files.
 

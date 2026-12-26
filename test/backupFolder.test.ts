@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { ensureBackupFolder, getDatedBackupFolder } from "../electron/backupFolder.ts";
+import { ensureBackupFolder, findInBackupFolders, getDatedBackupFolder } from "../electron/backupFolder.ts";
 
 test("derives and recreates a missing dated backup folder under the selected root", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "photodrain-backup-root-"));
@@ -23,4 +23,24 @@ test("derives and recreates a missing dated backup folder under the selected roo
 test("does not create a folder when no backup root is configured", () => {
   assert.equal(getDatedBackupFolder(null), null);
   assert.equal(ensureBackupFolder(null), null);
+});
+
+test("finds a file only in dated backup folders or the fallback folder", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "photodrain-backup-search-"));
+  try {
+    for (const folder of ["2026-08-17", "2026-08-18", "other"]) {
+      fs.mkdirSync(path.join(root, folder));
+    }
+    fs.writeFileSync(path.join(root, "2026-08-17", "a.zip"), "bad");
+    fs.writeFileSync(path.join(root, "2026-08-18", "a.zip"), "good");
+    fs.writeFileSync(path.join(root, "other", "b.zip"), "good");
+    const isGood = (file: string) => fs.readFileSync(file, "utf8") === "good";
+
+    assert.equal(findInBackupFolders(root, null, "a.zip", isGood), true);
+    assert.equal(findInBackupFolders(root, null, "b.zip", isGood), false);
+    assert.equal(findInBackupFolders(null, path.join(root, "other"), "b.zip", isGood), true);
+    assert.equal(findInBackupFolders(path.join(root, "missing"), null, "a.zip", isGood), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
