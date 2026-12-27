@@ -26,6 +26,7 @@ export class BrowserController {
   private activeDownloadItems = new Map<string, DownloadItem>();
   private userCanceledDownloads = new Set<string>();
   private downloadEventCount = 0;
+  private lastFinishedZipName: string | null = null;
   private downloadProgress = new Map<string, { receivedBytes: number; totalBytes: number; state: "progressing" | "interrupted" }>();
   private browserVisible = false;
   private preferredBrowserWidth: number | null = null;
@@ -72,6 +73,10 @@ export class BrowserController {
 
   getDownloadEventCount() {
     return this.downloadEventCount;
+  }
+
+  getLastFinishedZipName() {
+    return this.lastFinishedZipName;
   }
 
   getPausedDownloadCount() {
@@ -896,6 +901,7 @@ export class BrowserController {
 
     this.googleSession.on("will-download", (event, item: DownloadItem) => {
       this.downloadEventCount += 1;
+      this.lastFinishedZipName = null;
       void this.setGoogleAuthRequired(false);
       const folder = this.getBackupFolder();
       if (!folder) {
@@ -915,6 +921,7 @@ export class BrowserController {
           item.cancel();
           this.downloads.set(targetPath, { filename, path: targetPath, sizeBytes: existingSize });
           this.updateTaskbarDownloadProgress();
+          this.lastFinishedZipName = filename;
           this.logger.log("info", `Download skipped because file already exists: ${filename}`, { targetPath, existingSize, totalBytes });
           this.notifyState();
           return;
@@ -969,6 +976,7 @@ export class BrowserController {
 
         const stat = fs.statSync(targetPath);
         this.downloads.set(targetPath, { filename, path: targetPath, sizeBytes: stat.size });
+        this.lastFinishedZipName = filename;
         this.logger.log("info", `Download completed: ${filename}`, { targetPath, sizeBytes: stat.size });
         this.notifyState();
       });

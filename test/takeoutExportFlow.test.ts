@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import { getTakeoutArchiveId, listMissingZips, parseTakeoutPartIndexes, parseTakeoutZipNames, recordTakeoutArchive, syncTakeoutExport, TAKEOUT_PAGE_TEXT_SCRIPT } from "../electron/takeoutExportFlow.ts";
+import { getTakeoutArchiveId, isCurrentExportBackedUp, listMissingZips, parseTakeoutPartIndexes, parseTakeoutZipNames, recordTakeoutArchive, syncTakeoutExport, TAKEOUT_PAGE_TEXT_SCRIPT } from "../electron/takeoutExportFlow.ts";
 import type { TakeoutExportPage, TakeoutExportStatus } from "../electron/takeoutExportFlow.ts";
 import type { CurrentTakeoutExport, TakeoutArchiveStatus } from "../electron/types.ts";
 
@@ -18,17 +18,17 @@ function setup(options: {
   history?: Record<string, TakeoutArchiveStatus>;
   zips?: Record<string, string[]>;
   localZips?: string[];
-  todayFiles?: number;
+  today?: string[];
   limited?: string[];
   limitedOnClick?: string[];
   parts?: number[];
   current?: CurrentTakeoutExport;
   activeDownload?: boolean;
-  downloads?: (id: string, partIndex: number | null) => { ok: boolean; zips: string[] } | "limit-reached";
+  downloads?: (id: string, partIndex: number | null) => { ok: boolean; zips: string[]; zipName?: string | null } | "limit-reached";
 }) {
   let current = options.current ?? null;
   const history = options.history ?? {};
-  const localZips = new Set(options.localZips ?? []);
+  const localZips = new Set([...(options.localZips ?? []), ...(options.today ?? [])]);
   const zips = options.zips ?? { old: ["old-001.zip"], new: ["new-001.zip"] };
   const events: string[] = [];
   let inspected = 0;
@@ -51,10 +51,10 @@ function setup(options: {
         return outcome;
       }
       outcome.zips.forEach((name) => localZips.add(name));
-      return { ok: outcome.ok, message: "download result" };
+      return { ok: outcome.ok, message: "download result", zipName: outcome.zipName === undefined ? outcome.zips[0] ?? null : outcome.zipName };
     },
     createExport: async () => { events.push("create"); },
-    countCurrentBackupFiles: () => options.todayFiles ?? 0,
+    listCurrentBackupFiles: () => options.today ?? [],
     requireManualAction: (message) => {
       events.push("manual");
       return { ok: false, message };
@@ -75,7 +75,7 @@ function setup(options: {
       log: () => {}
     });
   };
-  return { run, events, history, missing: () => current ? listMissingZips(current, (name) => localZips.has(name)) : [] };
+  return { run, events, history, getCurrent: () => current, missing: () => current ? listMissingZips(current, (name) => localZips.has(name)) : [] };
 }
 
 test("requests a new export when the only available one was already downloaded", async () => {
@@ -128,7 +128,7 @@ test("does not mark a failed or cancelled download as used, so the next run reus
 test("does not guess that an export is used when Google lists no ZIP names", async () => {
   const { run, events, history } = setup({ statuses: [ready(OLD)], zips: { old: [] } });
   assert.equal((await run()).ok, false);
-  assert.deepEqual(events, ["download:old", "manual"]);
+  assert.deepEqual(events, ["manual"]);
   assert.equal(history.old, undefined);
 });
 
@@ -143,7 +143,7 @@ for (const kind of ["limited", "limitedOnClick"] as const) {
 }
 
 test("does not request a duplicate export when today's backup already has valid ZIPs", async () => {
-  const { run, events } = setup({ statuses: [ready(OLD)], history: { old: "downloaded" }, todayFiles: 1 });
+  const { run, events } = setup({ statuses: [ready(OLD)], history: { old: "downloaded" }, today: ["old-001.zip"] });
   assert.equal((await run()).ok, true);
   assert.deepEqual(events, []);
 });
@@ -177,7 +177,7 @@ test("downloads every ZIP of a split export before recording it", async () => {
 });
 
 test("downloads only the missing ZIPs on a rerun, even with ZIPs in today's folder", async () => {
-  const { run, events } = setup({ statuses: [ready(OLD)], zips: SPLIT, localZips: ["old-001.zip", "old-003.zip"], todayFiles: 2 });
+  const { run, events } = setup({ statuses: [ready(OLD)], zips: SPLIT, today: ["old-001.zip", "old-003.zip"] });
   assert.equal((await run()).ok, true);
   assert.deepEqual(events, ["download:old:1"]);
 });
@@ -200,12 +200,66 @@ test("replaces a split export whose later ZIP hits the limit instead of acceptin
   const { run, events, missing } = setup({
     statuses: [ready(OLD), ready(OLD), ready(NEW, OLD)],
     zips: SPLIT,
-    todayFiles: 1,
+    today: ["old-001.zip"],
+    localZips: [],
     downloads: (id, part) => id === "old" && part === 1 ? "limit-reached" : { ok: true, zips: [SPLIT[id as "old" | "new"][part ?? 0]] }
   });
   assert.equal((await run()).ok, true);
-  assert.deepEqual(events, ["download:old", "download:old:1", "create", "download:new"]);
+  assert.deepEqual(events, ["download:old:1", "create", "download:new"]);
   assert.deepEqual(missing(), []);
+});
+
+test("does not accept today's first ZIP when its split export is already at the limit", async () => {
+  const { run, events, missing } = setup({ statuses: [ready(OLD)], zips: SPLIT, limited: ["old"], today: ["old-001.zip"] });
+  assert.equal((await run()).ok, false);
+  assert.deepEqual(events, ["create", "manual"]);
+  assert.deepEqual(missing(), ["old-002.zip", "old-003.zip"]);
+});
+
+test("does not accept today's ZIPs when their export is unknown", async () => {
+  const { run, events } = setup({ statuses: [ready()], today: ["other-001.zip"] });
+  assert.equal((await run()).ok, false);
+  assert.deepEqual(events, ["create", "manual"]);
+});
+
+test("tracks a newer complete export instead of a stale incomplete one", async () => {
+  const { run, events, getCurrent } = setup({
+    statuses: [ready(NEW, OLD)],
+    history: { old: "downloaded" },
+    today: ["new-001.zip"],
+    current: { id: "old", zipNames: ["old-001.zip"], partCount: 1 }
+  });
+  assert.equal((await run()).ok, true);
+  assert.deepEqual(events, []);
+  assert.equal(getCurrent()?.id, "new");
+});
+
+test("does not let an older complete export hide a newer one at the limit", async () => {
+  const { run, getCurrent } = setup({ statuses: [ready(NEW, OLD)], zips: SPLIT, limited: ["new"], today: SPLIT.old });
+  assert.equal((await run()).ok, false);
+  assert.equal(getCurrent()?.id, "new");
+});
+
+test("still downloads every ZIP when Google orders its links differently from its names", async () => {
+  const order = ["old-003.zip", "old-001.zip", "old-002.zip"];
+  const { run, history } = setup({
+    statuses: [ready(OLD)],
+    zips: SPLIT,
+    localZips: ["old-001.zip"],
+    downloads: (_id, part) => ({ ok: true, zips: [order[part ?? 0]] })
+  });
+  assert.equal((await run()).ok, true);
+  assert.equal(history.old, "downloaded");
+});
+
+test("unlocks cleanup only for a complete export with a ZIP in the current folder", () => {
+  const current = { id: "x", zipNames: ["a.zip", "b.zip"], partCount: 2 };
+  assert.equal(isCurrentExportBackedUp(current, ["b.zip"], () => true), true);
+  assert.equal(isCurrentExportBackedUp(current, ["b.zip"], (name) => name === "b.zip"), false);
+  assert.equal(isCurrentExportBackedUp(current, [], () => true), false);
+  assert.equal(isCurrentExportBackedUp(current, ["unrelated.zip"], () => true), false);
+  assert.equal(isCurrentExportBackedUp({ ...current, partCount: 3 }, ["b.zip"], () => true), false);
+  assert.equal(isCurrentExportBackedUp(null, ["a.zip"], () => true), false);
 });
 
 test("stays incomplete when Google offers more downloads than it names", async () => {

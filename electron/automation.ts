@@ -7,7 +7,7 @@ import path from "node:path";
 import { evaluateCleanupAction } from "./cleanupSafety.js";
 import { waitForDownloadStartSignal } from "./downloadStartWait.js";
 import { getTakeoutArchiveId, parseTakeoutPartIndexes, parseTakeoutZipNames, syncTakeoutExport, TAKEOUT_DOWNLOAD_LINKS_SCRIPT, TAKEOUT_PAGE_TEXT_SCRIPT } from "./takeoutExportFlow.js";
-import type { TakeoutArchive, TakeoutArchiveHistory } from "./takeoutExportFlow.js";
+import type { TakeoutArchive, TakeoutArchiveHistory, TakeoutPartResult } from "./takeoutExportFlow.js";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const FINAL_DELETE_CONFIRMATION = "DELETE";
@@ -96,7 +96,7 @@ export class AutomationRunner {
           openArchive: (archive) => this.openTakeoutArchive(archive),
           downloadPart: (_archive, partIndex) => this.downloadTakeoutPart(partIndex),
           createExport: () => this.createGooglePhotosExport(archiveSize),
-          countCurrentBackupFiles: () => this.browser.validateDownloads({ silent: true }).length,
+          listCurrentBackupFiles: () => this.browser.validateDownloads({ silent: true }).map((file) => file.filename),
           requireManualAction: (message) => {
             this.status = "needs-manual-action";
             this.notifyState();
@@ -293,7 +293,7 @@ export class AutomationRunner {
     return { zipNames, partIndexes, limitReached: await this.detectTakeoutDownloadLimitReached() };
   }
 
-  private async downloadTakeoutPart(partIndex: number | null): Promise<AutomationResult | "limit-reached"> {
+  private async downloadTakeoutPart(partIndex: number | null): Promise<TakeoutPartResult | "limit-reached"> {
     await this.waitOrThrow();
     await this.browser.prepareForDownloadInteraction();
 
@@ -329,7 +329,7 @@ export class AutomationRunner {
         const isRequestedPart = (el) => partIndex === null ||
           new URLSearchParams((el.getAttribute('href') || '').split('?')[1] || '').get('i') === String(partIndex);
         const controls = Array.from(document.querySelectorAll('a, button, [role="button"]')).filter(isRequestedPart);
-        if (partIndex !== null) controls[0]?.scrollIntoView({ block: 'center', behavior: 'instant' });
+        if (partIndex !== null) controls.find((el) => el.getClientRects().length > 0)?.scrollIntoView({ block: 'center', behavior: 'instant' });
         const targets = controls.map((el) => {
           const text = textFor(el);
           const containerText = (el.closest('section, article, li, div')?.textContent || '').toLowerCase();
@@ -365,7 +365,7 @@ export class AutomationRunner {
     if (result.candidates.length === 0) {
       this.status = "needs-manual-action";
       this.notifyState();
-      return { ok: false, message: "No Takeout download controls were found. Use the visible Takeout Manage exports page manually." };
+      return { ok: false, message: "No Takeout download controls were found. Use the visible Takeout Manage exports page manually.", zipName: null };
     }
 
     let clicked = 0;
@@ -384,13 +384,13 @@ export class AutomationRunner {
         if (this.browser.getDownloadEventCount() > downloadEventCount) {
           this.logger.log("info", "Takeout download event arrived after blocking modal; validating local ZIP files", { debugPath });
           const files = await this.browser.waitForDownloadsToFinish(1000 * 60 * 60 * 6, downloadEventCount);
-          return { ok: true, message: `Downloaded and validated ${files.length} Takeout ZIP file(s).` };
+          return { ok: true, message: `Downloaded and validated ${files.length} Takeout ZIP file(s).`, zipName: this.browser.getLastFinishedZipName() };
         }
         this.logger.log("warn", "Takeout download needs manual Google confirmation; automated retry is paused", { debugPath });
         this.status = "needs-manual-action";
         await this.browser.setGoogleAuthRequired(true);
         this.notifyState();
-        return { ok: false, message: "Google needs you to finish the visible download confirmation. PhotoDrain paused automatic retries." };
+        return { ok: false, message: "Google needs you to finish the visible download confirmation. PhotoDrain paused automatic retries.", zipName: null };
       }
       if (clickOutcome === "limit-reached") {
         const debugPath = await this.dumpTakeoutDebug("takeout-download-limit");
@@ -398,7 +398,7 @@ export class AutomationRunner {
         if (this.browser.getDownloadEventCount() > downloadEventCount) {
           this.logger.log("info", "Takeout download event arrived after limit message; validating local ZIP files before requesting a new export", { debugPath });
           const files = await this.browser.waitForDownloadsToFinish(1000 * 60 * 60 * 6, downloadEventCount);
-          return { ok: true, message: `Downloaded and validated ${files.length} Takeout ZIP file(s).` };
+          return { ok: true, message: `Downloaded and validated ${files.length} Takeout ZIP file(s).`, zipName: this.browser.getLastFinishedZipName() };
         }
         this.logger.log("warn", "Takeout archive download limit appeared after clicking Download", { clickOutcome, debugPath });
         return "limit-reached";
@@ -414,17 +414,11 @@ export class AutomationRunner {
       this.status = "needs-manual-action";
       await this.browser.setGoogleAuthRequired(true);
       this.notifyState();
-      return { ok: false, message: "Google did not start the ZIP download. Check the visible Google page and finish its password or confirmation prompt; PhotoDrain will not restart the export." };
+      return { ok: false, message: "Google did not start the ZIP download. Check the visible Google page and finish its password or confirmation prompt; PhotoDrain will not restart the export.", zipName: null };
     }
 
     const files = await this.browser.waitForDownloadsToFinish(1000 * 60 * 60 * 6, initialDownloadEventCount);
-    if (files.length === 0) {
-      this.status = "needs-manual-action";
-      this.notifyState();
-      return { ok: false, message: "Download controls were clicked, but no ZIP files were validated. Check the visible browser for Google confirmation prompts." };
-    }
-
-    return { ok: true, message: `Downloaded and validated ${files.length} Takeout ZIP file(s).` };
+    return { ok: true, message: `Downloaded and validated ${files.length} Takeout ZIP file(s).`, zipName: this.browser.getLastFinishedZipName() };
   }
 
   private async waitForDownloadStartOrLimit(initialDownloadEventCount: number) {

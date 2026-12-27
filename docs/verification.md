@@ -59,7 +59,7 @@ Manual checks are required for changes that touch profile flow, backup folders, 
 
 - Select a backup root folder.
 - Confirm PhotoDrain creates and displays a dated backup folder using `YYYY-MM-DD`.
-- Place or download at least one non-empty `.zip` file in the active backup folder.
+- Run the Takeout check until every ZIP of the export is in the active backup folder. A ZIP placed there by hand does not unlock cleanup on its own.
 - Run download validation and confirm the UI reports the validated ZIP files.
 - Confirm cleanup actions remain blocked when no valid ZIP exists.
 - For a split Takeout export, confirm every ZIP is downloaded, and that cleanup stays blocked with the missing ZIP names shown while any of them is absent, including after a restart.

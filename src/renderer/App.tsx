@@ -658,8 +658,13 @@ export function App() {
           )}
 
           {!profileLoginActive && activeStep === "backup-summary" && (
-            <Screen title="Backup Completed Summary" description="Review downloaded ZIP files before any Google Photos cleanup action is enabled.">
+            <Screen title="Backup Summary" description="Review downloaded ZIP files before any Google Photos cleanup action is enabled.">
               <MissingZipsNotice missingZips={state.missingZips} />
+              {!state.downloadsComplete && state.missingZips.length === 0 && state.activeDownloadCount === 0 && (
+                <div className="my-3 rounded-md border border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+                  Cleanup is locked because PhotoDrain has not confirmed a complete backup in the current folder. Run the Takeout check to confirm it.
+                </div>
+              )}
               <DownloadSummary state={state} />
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button disabled={!state.downloadsComplete} onClick={() => setActiveStep("photos-cleanup")}>

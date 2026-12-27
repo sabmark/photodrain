@@ -2,11 +2,11 @@ import { BrowserWindow, Menu, app, ipcMain, shell } from "electron";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AutomationRunner } from "./automation.js";
-import { ensureBackupFolder, findInBackupFolders, getDatedBackupFolder } from "./backupFolder.js";
+import { ensureBackupFolder, findInBackupFolders, getBackupDate, getDatedBackupFolder } from "./backupFolder.js";
 import { BrowserController } from "./browserController.js";
 import { AutomationLogger } from "./logger.js";
 import { createProfile, deleteProfile, ensureProfiles, getActiveProfile, getProfiles, getTakeoutArchiveHistory, isPendingProfile, prunePendingProfiles, settingsStore, switchProfile, updateActiveProfile } from "./store.js";
-import { listMissingZips } from "./takeoutExportFlow.js";
+import { isCurrentExportBackedUp, listMissingZips } from "./takeoutExportFlow.js";
 import type { AppState, FinalDeletePayload, UserProfile } from "./types.js";
 import { inspectZipCompletion } from "./zipValidation.js";
 
@@ -18,9 +18,10 @@ const pendingProfileIdsThisRun = new Set<string>();
 
 const logger = new AutomationLogger();
 ensureProfiles();
+let takeoutRunStartedAt: Date | null = null;
 const getBackupFolder = () => {
   const activeProfile = getActiveProfile();
-  return getDatedBackupFolder(activeProfile?.backupRootFolder) ?? activeProfile?.backupFolder ?? null;
+  return getDatedBackupFolder(activeProfile?.backupRootFolder, getBackupDate(takeoutRunStartedAt)) ?? activeProfile?.backupFolder ?? null;
 };
 const createLocalZipCheck = (profile: UserProfile) => (zipName: string) =>
   findInBackupFolders(profile.backupRootFolder, profile.backupFolder, zipName, (filePath) => inspectZipCompletion(filePath).valid);
@@ -28,8 +29,12 @@ const getMissingZips = () => {
   const profile = getActiveProfile();
   return profile?.currentTakeoutExport ? listMissingZips(profile.currentTakeoutExport, createLocalZipCheck(profile)) : [];
 };
-const isBackupComplete = () =>
-  browser.getActiveDownloadCount() === 0 && browser.getDownloadedFiles().length > 0 && getMissingZips().length === 0;
+const isBackupComplete = () => {
+  const profile = getActiveProfile();
+  return profile !== null &&
+    browser.getActiveDownloadCount() === 0 &&
+    isCurrentExportBackedUp(profile.currentTakeoutExport ?? null, browser.getDownloadedFiles().map((file) => file.filename), createLocalZipCheck(profile));
+};
 const getGooglePartition = () => `persist:photodrain-google-${(getActiveProfile()?.id ?? "no-profile").replace(/[^a-z0-9_-]/gi, "-")}`;
 const browser = new BrowserController(logger, getBackupFolder, getGooglePartition, notifyState);
 const automation = new AutomationRunner(
@@ -40,6 +45,9 @@ const automation = new AutomationRunner(
     const profile = getActiveProfile();
     if (!profile) {
       throw new Error("Select a Google profile before checking Takeout exports.");
+    }
+    if (browser.getActiveDownloadCount() === 0) {
+      takeoutRunStartedAt = new Date();
     }
     return {
       isProfileActive: () => getActiveProfile()?.id === profile.id,
@@ -70,7 +78,7 @@ function createState(): AppState {
     currentUrl: browser.getCurrentUrl(),
     isGoogleLoggedIn: false,
     status: automation.getStatus(),
-    downloadsComplete: browser.getActiveDownloadCount() === 0 && downloadedFiles.length > 0 && missingZips.length === 0,
+    downloadsComplete: isBackupComplete(),
     missingZips,
     downloadedFiles,
     invalidDownloadFiles: browser.getInvalidDownloadFiles(),

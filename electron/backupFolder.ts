@@ -1,6 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 
+const MAX_RUN_MS = 24 * 60 * 60 * 1000;
+
+// A long download can cross midnight, so its run keeps the folder it started with.
+export function getBackupDate(runStartedAt: Date | null, now = new Date()) {
+  return runStartedAt && now.getTime() - runStartedAt.getTime() <= MAX_RUN_MS ? runStartedAt : now;
+}
+
 export function getDatedBackupFolder(rootFolder: string | null | undefined, now = new Date()) {
   return rootFolder ? path.join(rootFolder, now.toISOString().slice(0, 10)) : null;
 }

@@ -11,6 +11,9 @@ export interface TakeoutArchiveDetails {
   limitReached: boolean;
 }
 
+// zipName is the file that finished downloading, or null when the download was cancelled or failed.
+export type TakeoutPartResult = AutomationResult & { zipName: string | null };
+
 export interface TakeoutExportStatus {
   inProgress: boolean;
   readyArchives: TakeoutArchive[];
@@ -22,9 +25,9 @@ export interface TakeoutExportPage {
   waitForActiveDownload(): Promise<AutomationResult | null>;
   inspectExports(): Promise<TakeoutExportStatus>;
   openArchive(archive: TakeoutArchive): Promise<TakeoutArchiveDetails>;
-  downloadPart(archive: TakeoutArchive, partIndex: number | null): Promise<AutomationResult | "limit-reached">;
+  downloadPart(archive: TakeoutArchive, partIndex: number | null): Promise<TakeoutPartResult | "limit-reached">;
   createExport(): Promise<void>;
-  countCurrentBackupFiles(): number;
+  listCurrentBackupFiles(): string[];
   requireManualAction(message: string): AutomationResult;
   sleep(ms: number): Promise<void>;
 }
@@ -75,6 +78,13 @@ export function listMissingZips(current: CurrentTakeoutExport, hasValidLocalZip:
   return unnamedCount > 0 ? [...missing, `${unnamedCount} ZIP file(s) that Google did not name`] : missing;
 }
 
+// Cleanup deletes photos, so an unknown export or an older backup never counts as complete.
+export function isCurrentExportBackedUp(current: CurrentTakeoutExport | null, currentFolderFiles: string[], hasValidLocalZip: (zipName: string) => boolean) {
+  return current !== null &&
+    current.zipNames.some((zipName) => currentFolderFiles.includes(zipName)) &&
+    listMissingZips(current, hasValidLocalZip).length === 0;
+}
+
 export function recordTakeoutArchive(profiles: UserProfile[], profileId: string, archiveId: string, status: TakeoutArchiveStatus): UserProfile[] {
   return profiles.map((profile) => profile.id === profileId
     ? { ...profile, takeoutArchives: { ...profile.takeoutArchives, [archiveId]: status } }
@@ -84,30 +94,40 @@ export function recordTakeoutArchive(profiles: UserProfile[], profileId: string,
 export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }: SyncTakeoutExportOptions): Promise<AutomationResult> {
   const reportIncomplete = (missing: string[]) => {
     log("warn", "Takeout backup is incomplete", { missing });
-    return page.requireManualAction(`The backup is incomplete, so cleanup stays locked. Missing: ${missing.join(", ")}. Start the Takeout check again to download what is missing.`);
+    return page.requireManualAction(`The backup is incomplete, so cleanup stays locked. Missing: ${missing.join(", ")}. Run the Takeout check again to complete it.`);
   };
 
   const downloadMissingParts = async (archive: TakeoutArchive, { zipNames, partIndexes }: TakeoutArchiveDetails): Promise<AutomationResult | "limit-reached"> => {
     const current = { id: archive.id, zipNames, partCount: partIndexes.length };
     history.setCurrent(current);
+    if (zipNames.length === 0) {
+      return page.requireManualAction("Google did not show the ZIP names of this export, so PhotoDrain cannot confirm a complete backup. Nothing was downloaded and cleanup stays locked.");
+    }
 
-    // Names and links can be paired only when Google lists the same number of each; otherwise try every link.
+    // Google does not state which link holds which ZIP, so matching sorted names to link order only decides what to try first.
     const sortedNames = [...zipNames].sort();
-    const parts = (partIndexes.length > 0 ? partIndexes : [null])
-      .map((index, position) => ({ index, zipName: zipNames.length === partIndexes.length ? sortedNames[position] : null }))
-      .filter(({ zipName }) => !zipName || !hasValidLocalZip(zipName));
+    const isLikelyPresent = (position: number) => zipNames.length === partIndexes.length && hasValidLocalZip(sortedNames[position]);
+    const links = partIndexes.length > 0 ? partIndexes : [null];
+    const ordered = [
+      ...links.filter((_index, position) => !isLikelyPresent(position)),
+      ...links.filter((_index, position) => isLikelyPresent(position))
+    ];
 
-    for (const [position, { index, zipName }] of parts.entries()) {
+    for (const [attempt, index] of ordered.entries()) {
+      const stillMissing = listMissingZips(current, hasValidLocalZip);
+      if (stillMissing.length === 0) {
+        break;
+      }
       // Google's password prompt can leave the archive page, so reopen it before each later part.
-      if (position > 0 && (await page.openArchive(archive)).limitReached) {
+      if (attempt > 0 && (await page.openArchive(archive)).limitReached) {
         return "limit-reached";
       }
-      log("info", "Downloading Takeout ZIP", { id: archive.id, part: position + 1, of: parts.length, zipName });
+      log("info", "Downloading Takeout ZIP", { id: archive.id, link: index, stillMissing });
       const result = await page.downloadPart(archive, index);
       if (result === "limit-reached" || !result.ok) {
         return result;
       }
-      if (zipName && !hasValidLocalZip(zipName)) {
+      if (!result.zipName) {
         break;
       }
     }
@@ -122,16 +142,26 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
   };
 
   const openUnusedArchive = async (archives: TakeoutArchive[]) => {
-    for (const archive of archives) {
+    for (const [position, archive] of archives.entries()) {
       const recorded = history.get(archive.id);
-      if (recorded) {
+      const mustTrack = position === 0 && history.getCurrent()?.id !== archive.id;
+      if (recorded && !mustTrack) {
         log("info", "Skipping Takeout export that was already used", { id: archive.id, reason: recorded });
         continue;
       }
 
       const details = await page.openArchive(archive);
       const { zipNames, partIndexes, limitReached } = details;
-      if (listMissingZips({ id: archive.id, zipNames, partCount: partIndexes.length }, hasValidLocalZip).length === 0) {
+      const opened = { id: archive.id, zipNames, partCount: partIndexes.length };
+      // Google lists the newest export first. Cleanup must be judged against it even when it is not downloaded.
+      if (mustTrack) {
+        history.setCurrent(opened);
+      }
+      if (recorded) {
+        log("info", "Skipping Takeout export that was already used", { id: archive.id, reason: recorded });
+        continue;
+      }
+      if (listMissingZips(opened, hasValidLocalZip).length === 0) {
         history.set(archive.id, "downloaded");
         log("info", "Skipping Takeout export because its ZIP files are already in a backup folder", { id: archive.id, zipNames });
         continue;
@@ -191,12 +221,10 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
       return page.requireManualAction("Takeout did not show a new ready or in-progress Google Photos export. Use the visible browser to inspect Manage exports.");
     }
 
-    const existingFileCount = page.countCurrentBackupFiles();
-    const current = history.getCurrent();
-    const backupIsIncomplete = current !== null && listMissingZips(current, hasValidLocalZip).length > 0;
-    if (existingFileCount > 0 && !backupIsIncomplete) {
-      log("info", "New Takeout export request skipped because ZIP file(s) already exist in the backup folder", { existingFileCount });
-      return { ok: true, message: `Validated ${existingFileCount} existing Takeout ZIP file(s).` };
+    const existingFiles = page.listCurrentBackupFiles();
+    if (isCurrentExportBackedUp(history.getCurrent(), existingFiles, hasValidLocalZip)) {
+      log("info", "New Takeout export request skipped because the current backup is complete", { existingFiles });
+      return { ok: true, message: `Validated ${existingFiles.length} existing Takeout ZIP file(s).` };
     }
 
     log("info", "No unused Google Photos Takeout export found; creating a new one", status);

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { ensureBackupFolder, findInBackupFolders, getDatedBackupFolder } from "../electron/backupFolder.ts";
+import { ensureBackupFolder, findInBackupFolders, getBackupDate, getDatedBackupFolder } from "../electron/backupFolder.ts";
 
 test("derives and recreates a missing dated backup folder under the selected root", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "photodrain-backup-root-"));
@@ -18,6 +18,15 @@ test("derives and recreates a missing dated backup folder under the selected roo
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("keeps one dated folder for a run that crosses midnight, but not for longer than a day", () => {
+  const started = new Date("2026-08-17T23:50:00.000Z");
+  const later = new Date("2026-08-18T03:00:00.000Z");
+  assert.equal(getBackupDate(started, later), started);
+  assert.equal(getBackupDate(null, later), later);
+  const nextDay = new Date("2026-08-18T23:51:00.000Z");
+  assert.equal(getBackupDate(started, nextDay), nextDay);
 });
 
 test("does not create a folder when no backup root is configured", () => {
