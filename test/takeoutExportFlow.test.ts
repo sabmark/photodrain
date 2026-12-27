@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import { getTakeoutArchiveId, isCurrentExportBackedUp, listMissingZips, parseTakeoutPartIndexes, parseTakeoutZipNames, recordTakeoutArchive, syncTakeoutExport, TAKEOUT_PAGE_TEXT_SCRIPT } from "../electron/takeoutExportFlow.ts";
+import { getTakeoutArchiveId, isCurrentExportBackedUp, listMissingZips, parseTakeoutPartIndexes, parseTakeoutZipNames, recordTakeoutArchive, syncTakeoutExport, TAKEOUT_DOWNLOAD_LINKS_SCRIPT, TAKEOUT_PAGE_TEXT_SCRIPT } from "../electron/takeoutExportFlow.ts";
 import type { TakeoutExportPage, TakeoutExportStatus } from "../electron/takeoutExportFlow.ts";
 import type { CurrentTakeoutExport, TakeoutArchiveStatus } from "../electron/types.ts";
 
@@ -370,6 +370,20 @@ test("reports an active download as incomplete while other ZIPs of its export ar
   });
   assert.equal((await run()).ok, false);
   assert.deepEqual(events, ["manual"]);
+});
+
+test("does not count Google's See report link as a ZIP of the export", () => {
+  const link = (label: string, textContent: string, index: number) => {
+    const attributes: Record<string, string> = { "aria-label": label, href: `takeout/download?j=e06eee5e&i=${index}&user=1` };
+    return { textContent, getAttribute: (name: string) => attributes[name] ?? null };
+  };
+  const read = (links: unknown[]) => parseTakeoutPartIndexes(
+    [...vm.runInNewContext(TAKEOUT_DOWNLOAD_LINKS_SCRIPT, { document: { querySelectorAll: () => links } }) as string[]]
+  );
+  assert.deepEqual(read([link("See report", "", 1), link("Download again", "", 0)]), [0]);
+  assert.deepEqual(read([link("", "See report", 2), link("Download", "", 0), link("Download", "", 1)]), [0, 1]);
+  // An unfamiliar label still counts, so an unknown ZIP keeps cleanup locked.
+  assert.deepEqual(read([link("Herunterladen", "", 0), link("", "", 1)]), [0, 1]);
 });
 
 test("reads each distinct part from Google's download links", () => {

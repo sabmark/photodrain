@@ -92,7 +92,7 @@ export interface UserProfile {
   pendingLogin?: boolean | null;
   previousProfileId?: string | null;
   takeoutArchives?: Record<string, TakeoutArchiveStatus>;
-  currentTakeoutExport?: CurrentTakeoutExport | null;
+  trackedTakeoutExport?: CurrentTakeoutExport | null;
 }
 
 export interface AppState {

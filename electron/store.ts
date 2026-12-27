@@ -115,8 +115,8 @@ export function getTakeoutArchiveHistory(profileId: string): TakeoutArchiveHisto
   return {
     get: (id) => getProfiles().find((profile) => profile.id === profileId)?.takeoutArchives?.[id] ?? null,
     set: (id, status) => settingsStore.set("profiles", recordTakeoutArchive(getProfiles(), profileId, id, status)),
-    getCurrent: () => getProfiles().find((profile) => profile.id === profileId)?.currentTakeoutExport ?? null,
-    setCurrent: (currentTakeoutExport) => settingsStore.set("profiles", getProfiles().map((profile) => profile.id === profileId ? { ...profile, currentTakeoutExport } : profile))
+    getCurrent: () => getProfiles().find((profile) => profile.id === profileId)?.trackedTakeoutExport ?? null,
+    setCurrent: (trackedTakeoutExport) => settingsStore.set("profiles", getProfiles().map((profile) => profile.id === profileId ? { ...profile, trackedTakeoutExport } : profile))
   };
 }
 

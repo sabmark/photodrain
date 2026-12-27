@@ -37,13 +37,13 @@ const createLocalZipCheck = (profile: UserProfile) => (zipName: string) =>
   findInBackupFolders(profile.backupRootFolder, profile.backupFolder, zipName, (filePath) => inspectZipCompletion(filePath).valid);
 const getMissingZips = () => {
   const profile = getActiveProfile();
-  return profile?.currentTakeoutExport ? listMissingZips(profile.currentTakeoutExport, createLocalZipCheck(profile)) : [];
+  return profile?.trackedTakeoutExport ? listMissingZips(profile.trackedTakeoutExport, createLocalZipCheck(profile)) : [];
 };
 const isBackupComplete = () => {
   const profile = getActiveProfile();
   return profile !== null &&
     browser.getActiveDownloadCount() === 0 &&
-    isCurrentExportBackedUp(profile.currentTakeoutExport ?? null, browser.getDownloadedFiles().map((file) => file.filename), createLocalZipCheck(profile));
+    isCurrentExportBackedUp(profile.trackedTakeoutExport ?? null, browser.getDownloadedFiles().map((file) => file.filename), createLocalZipCheck(profile));
 };
 const getGooglePartition = () => `persist:photodrain-google-${(getActiveProfile()?.id ?? "no-profile").replace(/[^a-z0-9_-]/gi, "-")}`;
 const browser = new BrowserController(logger, getBackupFolder, getGooglePartition, notifyState);

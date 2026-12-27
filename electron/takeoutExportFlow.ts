@@ -60,7 +60,10 @@ export function parseTakeoutZipNames(text: string) {
   return [...new Set(text.match(/takeout-\d{8}T\d{6}Z(?:-\d+)*\.zip/g) ?? [])];
 }
 
-export const TAKEOUT_DOWNLOAD_LINKS_SCRIPT = `Array.from(document.querySelectorAll('a[href*="takeout/download"]'), (link) => link.getAttribute('href'))`;
+// "See report" uses the same kind of link as a ZIP but only downloads an HTML index of the export.
+export const TAKEOUT_DOWNLOAD_LINKS_SCRIPT = `Array.from(document.querySelectorAll('a[href*="takeout/download"]'))
+  .filter((link) => !((link.textContent || '') + ' ' + (link.getAttribute('aria-label') || '')).toLowerCase().includes('report'))
+  .map((link) => link.getAttribute('href'))`;
 
 // Google numbers the parts of a split export with the "i" parameter of each download link.
 export function parseTakeoutPartIndexes(hrefs: string[]) {
