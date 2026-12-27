@@ -32,7 +32,7 @@ export class AutomationRunner {
     private readonly browser: BrowserController,
     private readonly logger: AutomationLogger,
     private readonly getBackupFolder: () => string | null,
-    private readonly getTakeoutRecords: () => { isProfileActive: () => boolean; history: TakeoutArchiveHistory; hasValidLocalZip: (zipName: string) => boolean },
+    private readonly getTakeoutRecords: () => { isProfileActive: () => boolean; keepBackupRunActive: () => void; history: TakeoutArchiveHistory; hasValidLocalZip: (zipName: string) => boolean },
     private readonly downloadsAreComplete: () => boolean,
     private readonly setLastScreenshot: (path: string) => void,
     private readonly notifyState: () => void
@@ -76,7 +76,7 @@ export class AutomationRunner {
         throw new Error("Select a backup folder before checking Takeout exports.");
       }
 
-      const { isProfileActive, history, hasValidLocalZip } = this.getTakeoutRecords();
+      const { isProfileActive, keepBackupRunActive, history, hasValidLocalZip } = this.getTakeoutRecords();
       this.isRunProfileActive = isProfileActive;
       return syncTakeoutExport({
         history,
@@ -94,7 +94,10 @@ export class AutomationRunner {
           },
           inspectExports: () => this.openTakeoutAndInspect(),
           openArchive: (archive) => this.openTakeoutArchive(archive),
-          downloadPart: (_archive, partIndex) => this.downloadTakeoutPart(partIndex),
+          downloadPart: (_archive, partIndex) => {
+            keepBackupRunActive();
+            return this.downloadTakeoutPart(partIndex);
+          },
           createExport: () => this.createGooglePhotosExport(archiveSize),
           listCurrentBackupFiles: () => this.browser.validateDownloads({ silent: true }).map((file) => file.filename),
           requireManualAction: (message) => {

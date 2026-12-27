@@ -660,9 +660,9 @@ export function App() {
           {!profileLoginActive && activeStep === "backup-summary" && (
             <Screen title="Backup Summary" description="Review downloaded ZIP files before any Google Photos cleanup action is enabled.">
               <MissingZipsNotice missingZips={state.missingZips} />
-              {!state.downloadsComplete && state.missingZips.length === 0 && state.activeDownloadCount === 0 && (
+              {!state.downloadsComplete && state.missingZips.length === 0 && state.activeDownloadCount === 0 && state.status !== "running" && (
                 <div className="my-3 rounded-md border border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-950">
-                  Cleanup is locked because PhotoDrain has not confirmed a complete backup in the current folder. Run the Takeout check to confirm it.
+                  Cleanup is locked because the current backup folder does not hold a confirmed, complete backup. The Takeout check confirms ZIPs already in that folder, or requests a new export if there are none.
                 </div>
               )}
               <DownloadSummary state={state} />

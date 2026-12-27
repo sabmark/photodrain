@@ -1,11 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const MAX_RUN_MS = 24 * 60 * 60 * 1000;
+const MAX_IDLE_MS = 24 * 60 * 60 * 1000;
+
+export interface BackupRun {
+  startedAt: Date;
+  lastActiveAt: Date;
+}
 
 // A long download can cross midnight, so its run keeps the folder it started with.
-export function getBackupDate(runStartedAt: Date | null, now = new Date()) {
-  return runStartedAt && now.getTime() - runStartedAt.getTime() <= MAX_RUN_MS ? runStartedAt : now;
+export function getBackupDate(run: BackupRun | null, now = new Date()) {
+  return run && now.getTime() - run.lastActiveAt.getTime() <= MAX_IDLE_MS ? run.startedAt : now;
 }
 
 export function getDatedBackupFolder(rootFolder: string | null | undefined, now = new Date()) {
