@@ -287,6 +287,45 @@ test("does not track a recorded export whose ZIP names did not load", async () =
   assert.equal(getCurrent(), null);
 });
 
+test("never falls back to an older export when a newer one shows no ZIP names", async () => {
+  const zips = { new: [], old: ["takeout-20260101T000000Z-001.zip"] };
+  const cases = [
+    { limited: ["new"] },
+    { history: { new: "downloaded" as const } },
+    { limited: ["new"], current: { id: "earlier", zipNames: ["takeout-20250101T000000Z-001.zip"], partCount: 1 } }
+  ];
+  for (const options of cases) {
+    const { run, events, getCurrent } = setup({ statuses: [ready(NEW, OLD)], zips, ...options });
+    // The second run must not trust what the first one recorded.
+    await run();
+    await run();
+    assert.equal(events.includes("download:old"), false);
+    assert.equal(events.includes("create"), true);
+    assert.notEqual(getCurrent()?.id, "old");
+  }
+});
+
+test("an older export without ZIP names does not block a newer unused one or a finished backup", async () => {
+  const zips = { new: ["takeout-20260201T000000Z-001.zip"], old: [] };
+  const first = setup({ statuses: [ready(NEW, OLD)], zips });
+  assert.equal((await first.run()).ok, true);
+  assert.deepEqual(first.events, ["download:new"]);
+  const second = setup({ statuses: [ready(NEW, OLD)], zips, history: { new: "downloaded" }, today: zips.new });
+  assert.equal((await second.run()).ok, true);
+  assert.deepEqual(second.events, []);
+});
+
+test("stays incomplete when a later page view names fewer ZIPs than before", async () => {
+  const { run, missing } = setup({
+    statuses: [ready(OLD)],
+    zips: { old: ["takeout-20260101T000000Z-001.zip"] },
+    parts: [],
+    current: { id: "old", zipNames: SPLIT.old, partCount: 0 }
+  });
+  assert.equal((await run()).ok, false);
+  assert.equal(missing().length, 1);
+});
+
 test("still downloads every ZIP when Google orders its links differently from its names", async () => {
   const order = ["takeout-20260101T000000Z-003.zip", "takeout-20260101T000000Z-001.zip", "takeout-20260101T000000Z-002.zip"];
   const { run, history } = setup({

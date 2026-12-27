@@ -103,8 +103,10 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
   };
 
   const downloadMissingParts = async (archive: TakeoutArchive, { zipNames, partIndexes }: TakeoutArchiveDetails): Promise<AutomationResult | "limit-reached"> => {
-    const current = { id: archive.id, zipNames, partCount: partIndexes.length };
-    trackIfNewest(current);
+    const opened = { id: archive.id, zipNames, partCount: partIndexes.length };
+    trackIfNewest(opened);
+    const saved = history.getCurrent();
+    const current = saved?.id === archive.id ? saved : opened;
     if (zipNames.length === 0) {
       return page.requireManualAction("Google did not show the ZIP names of this export, so PhotoDrain cannot confirm a complete backup. Nothing was downloaded and cleanup stays locked.");
     }
@@ -152,7 +154,8 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
     if (opened.zipNames.length === 0 || (current && getExportTime(opened) < getExportTime(current))) {
       return;
     }
-    const knownPartCount = current?.id === opened.id ? current.partCount : 0;
+    // A page view that shows fewer ZIPs than before must not make the export look complete.
+    const knownPartCount = current?.id === opened.id ? Math.max(current.partCount, current.zipNames.length) : 0;
     history.setCurrent({ ...opened, partCount: Math.max(opened.partCount, knownPartCount) });
   };
 
@@ -161,7 +164,7 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
     let newest: { archive: TakeoutArchive; details: TakeoutArchiveDetails } | null = null;
     let openId: string | null = null;
 
-    for (const archive of archives) {
+    for (const [position, archive] of archives.entries()) {
       const recorded = history.get(archive.id);
       // Exports recorded by older versions have no saved ZIP list yet, so open them once to learn which is newest.
       if (recorded && hadCurrent) {
@@ -174,6 +177,15 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
       const { zipNames, partIndexes, limitReached } = details;
       const opened = { id: archive.id, zipNames, partCount: partIndexes.length };
       trackIfNewest(opened);
+      // Without ZIP names the age is unknown. Google lists newest first, so nothing below this export is safe to use.
+      // It is not recorded either, or a later run would skip it and trust an older export.
+      if (zipNames.length === 0) {
+        log("warn", "Google did not show the ZIP names of a Takeout export; ignoring it and any older export", { id: archive.id });
+        if (position === 0 && !recorded && !limitReached) {
+          return { archive, details };
+        }
+        break;
+      }
       if (recorded) {
         log("info", "Skipping Takeout export that was already used", { id: archive.id, reason: recorded });
         continue;
@@ -187,10 +199,6 @@ export async function syncTakeoutExport({ page, history, hasValidLocalZip, log }
         history.set(archive.id, "limit-reached");
         log("warn", "Skipping Takeout export because it reached Google's download limit", { id: archive.id });
         continue;
-      }
-      // Without ZIP names the age is unknown, so stop here instead of guessing that another export is newer.
-      if (zipNames.length === 0) {
-        return { archive, details };
       }
       if (!newest || getExportTime(details) > getExportTime(newest.details)) {
         newest = { archive, details };

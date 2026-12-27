@@ -21,7 +21,8 @@ const logger = new AutomationLogger();
 ensureProfiles();
 let backupRun: BackupRun | null = null;
 const keepBackupRunActive = () => {
-  if (backupRun) {
+  // An expired run must stay expired, or a new download would move back into its old folder.
+  if (backupRun && getBackupDate(backupRun) === backupRun.startedAt) {
     backupRun.lastActiveAt = new Date();
   }
 };
